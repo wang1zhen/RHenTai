@@ -1,0 +1,19 @@
+[workspace]
+members = ["core", "desktop", "login"]
+default-members = ["desktop", "login"]
+resolver = "2"
+
+[workspace.package]
+version = "0.2.0"
+license = "WTFPL"
+publish = false
+
+# Dependencies are optimized even in development: image decoding is unusably slow otherwise.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

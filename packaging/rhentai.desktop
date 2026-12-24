@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=RHenTai
+Comment=Gallery reader with an offline library
+Comment[zh_CN]=画廊阅读器与离线书库
+Exec=rhentai
+Icon=rhentai
+Terminal=false
+Categories=Graphics;Viewer;
+StartupWMClass=rhentai

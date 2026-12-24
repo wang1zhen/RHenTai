@@ -1,0 +1,18 @@
+RHenTai
+SPDX-License-Identifier: WTFPL
+
+RHenTai's original project code is available under the Do What The Fuck You Want
+To Public License, version 2; see LICENSE. It comes WITHOUT ANY WARRANTY, to the
+extent permitted by applicable law.
+
+Third-party components retain their own copyright and license terms. Generated
+notices include dependency versions, original license files, and source locations.
+The unmodified sources of the MPL-2.0 crates are included with those notices.
+The interface uses GPUI, GPUI Kit (Apache-2.0) and Lucide icons (ISC).
+
+No EhViewer code, icons, or other artwork was copied. No external icon/font CDN is
+required. Website content, trademarks, and downloaded books are not licensed by
+this project's license. Users must have the right to access and keep content.
+
+When distributing binaries, keep the THIRD-PARTY-NOTICES directory with them. It
+holds the notices the dependencies require and the source of the MPL-2.0 crates.

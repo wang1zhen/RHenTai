@@ -1,0 +1,43 @@
+[package]
+name = "rhentai"
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+edition = "2024"
+description = "Desktop reader for E-Hentai / ExHentai galleries"
+
+[features]
+# Local fixture origin plus the in-process UI driver. Never enabled in packaged builds.
+e2e = ["gpui-kit/driver", "rhentai-core/test-http-origin"]
+
+[dependencies]
+rhentai-core = { path = "../core" }
+gpui-kit = "=1.1.0"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+tokio = { version = "1.53", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chacha20poly1305 = "0.10"
+getrandom = "0.3"
+dirs = "6"
+smallvec = "1"
+url = "2.5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tempfile = "3"
+
+[[test]]
+name = "e2e"
+required-features = ["e2e"]

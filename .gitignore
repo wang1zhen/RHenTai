@@ -1,0 +1,13 @@
+target/
+release/
+__pycache__/
+*.log
+.DS_Store
+.env
+.env.*
+.local/
+*.p12
+*.pfx
+*.p8
+*.key
+*.asc
