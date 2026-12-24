@@ -57,6 +57,9 @@ pub struct ReaderView {
     list: ListState,
     /// What the heights in `list` were measured for.
     measured: Option<(Size<Pixels>, Fit)>,
+    /// A page gone to directly stays current until the column is scrolled, even where the end of
+    /// the book keeps it from reaching the top.
+    asked: bool,
     /// The last page drawn in the column by the current frame.
     drawn: u32,
     /// Original sizes of pages seen, so the column keeps its shape after they are unloaded.
@@ -113,6 +116,13 @@ impl ReaderView {
             }),
         ];
         let list = ListState::new(book.total as usize, ListAlignment::Top, px(600.));
+        let view = cx.weak_entity();
+        list.set_scroll_handler(move |_, _, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.asked = false;
+                cx.notify();
+            });
+        });
         let mut this = Self {
             app,
             book: Arc::new(book),
@@ -124,6 +134,7 @@ impl ReaderView {
             list,
             measured: None,
             drawn: 0,
+            asked: false,
             known: BTreeMap::new(),
             progress_failed: false,
             progress: Arc::default(),
@@ -175,6 +186,7 @@ impl ReaderView {
         let (double, alone) = self.pairs(cx);
         let (first, _) = spread(page, self.book.total, double, alone);
         if self.continuous(cx) {
+            self.asked = true;
             self.list.scroll_to(ListOffset {
                 item_ix: first as usize - 1,
                 offset_in_item: px(0.),
@@ -185,7 +197,7 @@ impl ReaderView {
 
     /// Follows the column after it was scrolled.
     fn track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page == 0 {
+        if self.page == 0 || self.asked {
             return;
         }
         let total = self.book.total;
@@ -377,6 +389,7 @@ impl ReaderView {
 
     fn scroll_by(&mut self, by: f32, cx: &mut Context<Self>) -> bool {
         if self.continuous(cx) {
+            self.asked = false;
             self.list.scroll_by(px(by));
             cx.notify();
             return true;

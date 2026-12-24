@@ -85,7 +85,8 @@ impl LibraryStore {
              LEFT JOIN progress p ON p.site=substr(b.id,1,2) AND p.gid=CAST(substr(b.id,4) AS INTEGER)
              WHERE b.deleting=0
              AND (b.title LIKE '%'||?1||'%' OR b.title_jpn LIKE '%'||?1||'%'
-                  OR EXISTS(SELECT 1 FROM site_tags s WHERE s.book_id=b.id AND s.tag LIKE '%'||?1||'%'))
+                  OR EXISTS(SELECT 1 FROM site_tags s WHERE s.book_id=b.id AND CASE WHEN instr(?1,':') THEN s.tag
+                             ELSE substr(s.tag,instr(s.tag,':')+1) END LIKE '%'||?1||'%'))
              AND (?2 IS NULL OR EXISTS(SELECT 1 FROM book_tags t WHERE t.book_id=b.id AND t.tag=?2))
              AND (?3 IS NULL OR EXISTS(SELECT 1 FROM site_tags s WHERE s.book_id=b.id AND s.tag=?3))
              AND {state} ORDER BY {order} LIMIT {PAGE} OFFSET ?4"
@@ -266,6 +267,11 @@ impl LibraryStore {
     /// An existing file is never replaced.
     pub fn export_cbz(&self, id: &str, directory: &Path) -> Result<PathBuf> {
         validate_id(id)?;
+        // A library containing files it does not know refuses to open.
+        let directory = &directory.canonicalize().map_err(|_| io_error())?;
+        if directory.starts_with(self.root()) {
+            return Err(invalid("Books cannot be exported into the library"));
+        }
         let manifest = self.book(id)?;
         let tags = self.site_tags(id)?;
         let name = export_name(&manifest.metadata.title, manifest.metadata.gid);

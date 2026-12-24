@@ -442,9 +442,13 @@ impl SettingsView {
                 .selected(on)
                 .map(|button| if on { button.primary() } else { button })
         };
+        let blocked = self.app.read(cx).backend.client().proxy().is_none();
         card(cx)
             .id("network")
             .child(heading(tr("网络")))
+            .when(blocked, |this| {
+                this.child(warning_box(tr("保存的连接设置无法读取，已停止联网。请选择连接方式。"), cx))
+            })
             .child(
                 h_flex()
                     .gap_2()
@@ -471,7 +475,7 @@ impl SettingsView {
                         button(
                             "proxy-custom",
                             tr("使用此代理"),
-                            matches!(current, Proxy::Custom(_)),
+                            !blocked && matches!(current, Proxy::Custom(_)),
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             let address = this.proxy.read(cx).value().trim().to_owned();

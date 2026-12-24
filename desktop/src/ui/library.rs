@@ -289,6 +289,7 @@ impl LibraryView {
         let total = books.len();
         let task = cx.spawn(async move |this, cx| {
             let mut found = 0;
+            let mut skipped = 0;
             let mut failure = None;
             for (index, (id, book)) in books.into_iter().enumerate() {
                 let (site, gid, token) = (book.site, book.gid, book.token);
@@ -317,8 +318,20 @@ impl LibraryView {
                             None => _ = this.newer.remove(&id),
                         });
                     }
-                    // Removed galleries say nothing about the others.
-                    Err(error) if error.code == Some(ErrorCode::GalleryUnavailable) => {}
+                    // These concern one gallery or site and say nothing about the others.
+                    Err(error)
+                        if matches!(
+                            error.code,
+                            Some(
+                                ErrorCode::GalleryUnavailable
+                                    | ErrorCode::AuthRequired
+                                    | ErrorCode::ExAccessDenied
+                                    | ErrorCode::ContentWarning
+                            )
+                        ) =>
+                    {
+                        skipped += 1
+                    }
                     Err(error) => {
                         failure = Some(error);
                         break;
@@ -337,7 +350,11 @@ impl LibraryView {
             let _ = this.update(cx, |this, cx| {
                 this.working = None;
                 if failure.is_none() {
-                    this.notice = Some(trf!("检查完毕，{} 本书有新版本。", found).into());
+                    this.notice = Some(SharedString::from(if skipped == 0 {
+                        trf!("检查完毕，{} 本书有新版本。", found)
+                    } else {
+                        trf!("检查完毕，{} 本书有新版本，{} 本无法访问。", found, skipped)
+                    }));
                 }
                 this.action_failure = failure;
                 cx.notify();

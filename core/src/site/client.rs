@@ -357,6 +357,8 @@ struct HttpResponseData {
 
 pub struct SiteClient {
     http: RwLock<reqwest::Client>,
+    /// How `http` connects; `None` while the network is blocked.
+    proxy: RwLock<Option<Proxy>>,
     config: SiteClientConfig,
     session: Arc<Mutex<SessionState>>,
     rate_limiter: Arc<AsyncMutex<Option<Instant>>>,
@@ -388,6 +390,7 @@ impl SiteClient {
 
         Ok(Self {
             http: RwLock::new(http),
+            proxy: RwLock::new(Some(config.proxy.clone())),
             config,
             session: Arc::new(Mutex::new(SessionState::new())),
             rate_limiter: Arc::new(AsyncMutex::new(None)),
@@ -419,7 +422,21 @@ impl SiteClient {
     pub fn set_proxy(&self, proxy: &Proxy) -> Result<(), SiteError> {
         let http = Self::build_http(&self.config, proxy)?;
         *self.http.write().unwrap() = http;
+        *self.proxy.write().unwrap() = Some(proxy.clone());
         Ok(())
+    }
+
+    /// Lets every request fail until `set_proxy` succeeds, by sending them to a closed local port.
+    pub fn block_network(&self) -> Result<(), SiteError> {
+        let nowhere = Proxy::Custom("http://127.0.0.1:9".into());
+        *self.http.write().unwrap() = Self::build_http(&self.config, &nowhere)?;
+        *self.proxy.write().unwrap() = None;
+        Ok(())
+    }
+
+    /// The connection in use, or `None` while the network is blocked.
+    pub fn proxy(&self) -> Option<Proxy> {
+        self.proxy.read().unwrap().clone()
     }
 
     fn http(&self) -> reqwest::Client {

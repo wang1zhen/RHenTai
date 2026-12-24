@@ -336,4 +336,8 @@ pub const TABLE: &[(&str, &str)] = &[
     ("下载还在停止，请稍后再试。", "The download is still stopping. Please try again shortly."),
     ("本地页面缺失或已损坏，请删除后重新下载。", "A local page is missing or damaged. Delete the book and download it again."),
     ("画廊在下载期间有变动，请取消后重新下载。", "The gallery changed during the download. Cancel it and download again."),
+    ("不能导出到书库目录内，请选择其他目录。", "Books cannot be exported into the library folder. Please choose another one."),
+    ("请先在「网络」中选择连接方式。", "First choose a connection under Network."),
+    ("保存的连接设置无法读取，已停止联网。请选择连接方式。", "The saved connection settings are unreadable, so nothing is sent. Choose how to connect."),
+    ("检查完毕，{} 本书有新版本，{} 本无法访问。", "Done. Books with a new version: {}. Not accessible: {}."),
 ];

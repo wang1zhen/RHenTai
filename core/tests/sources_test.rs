@@ -185,6 +185,11 @@ async fn a_custom_proxy_receives_every_request_and_can_be_changed_while_running(
         .is_err());
     popular().await.unwrap();
     assert_eq!(direct.lock().unwrap().len(), 2);
+    assert_eq!(client.proxy(), Some(Proxy::Direct));
+    client.block_network().unwrap();
+    assert!(popular().await.is_err());
+    assert_eq!(client.proxy(), None);
+    assert_eq!(direct.lock().unwrap().len(), 2);
 }
 
 #[test]

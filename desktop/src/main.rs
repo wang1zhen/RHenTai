@@ -96,7 +96,8 @@ fn main() -> ExitCode {
     let settings = backend.load_settings();
     i18n::select(settings.language);
     // Going on without the chosen proxy could reveal traffic the user wanted to hide.
-    if let Err(error) = backend.client().set_proxy(&settings.proxy) {
+    let blocked = backend.client().set_proxy(&settings.proxy).is_err();
+    if blocked && let Err(error) = backend.client().block_network() {
         eprintln!("RHenTai could not start: {}", error.message);
         return ExitCode::FAILURE;
     }

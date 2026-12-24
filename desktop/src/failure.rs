@@ -75,6 +75,7 @@ fn describe_library(message: &str) -> Option<&'static str> {
         }
         "Download queue is full (200 tasks)" => tr("下载队列已满（200 个任务）。"),
         "A book supports at most 100 local tags" => tr("每本书最多 100 个本地标签。"),
+        "Books cannot be exported into the library" => tr("不能导出到书库目录内，请选择其他目录。"),
         "Download is still running or stopping" => tr("下载还在停止，请稍后再试。"),
         "Local page failed its integrity check"
         | "Local page is missing or its length changed"

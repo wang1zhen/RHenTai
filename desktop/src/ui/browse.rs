@@ -307,6 +307,8 @@ impl BrowseView {
                 this.app.update(cx, |app, cx| app.refresh_session(cx));
                 match result {
                     Ok((page, names)) => {
+                        // Rankings always come from E-Hentai.
+                        let site = if tab.is_top() { SiteKind::Eh } else { site };
                         this.listing = Some((site, page));
                         this.scroll.set_offset(point(px(0.), px(0.)));
                         if let Some(names) = names {

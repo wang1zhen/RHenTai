@@ -572,6 +572,7 @@ fn books_are_found_by_tags_and_reading_state_and_history_is_kept() {
     assert_eq!(titles(BookQuery { order, ..all() }), ["ant", "Bee", "Cat"]);
     assert_eq!(titles(books("日本語2", None, 0)), ["ant"]);
     assert_eq!(titles(books("bob", None, 0)), ["ant"]);
+    assert!(titles(books("artist", None, 0)).is_empty());
     assert_eq!(store.creators().unwrap(), ["artist:ann", "artist:bob"]);
     let site_tag = Some("artist:ann".into());
     assert_eq!(titles(BookQuery { site_tag, ..all() }), ["Cat", "Bee"]);
@@ -629,6 +630,7 @@ fn exported_books_are_complete_archives_and_replace_nothing() {
     store.finalize(&id).unwrap();
     let first = store.export_cbz(&id, &temp.base).unwrap();
     let second = store.export_cbz(&id, &temp.base).unwrap();
+    assert!(store.export_cbz(&id, &temp.root).is_err());
     assert_ne!(first, second);
     assert_eq!(first.parent().unwrap(), temp.base);
     let mut archive = zip::ZipArchive::new(fs::File::open(&first).unwrap()).unwrap();

@@ -52,9 +52,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: RHenTai-${{ matrix.name }}
-          path: |
-            release/next/*.tar.gz
-            release/next/*.zip
+          # Every job makes the same source archive; one is enough.
+          path: release/next/${{ runner.os == 'Linux' && '*.tar.gz' || '*.zip' }}
           if-no-files-found: error
   release:
     if: startsWith(github.ref, 'refs/tags/v')

@@ -296,9 +296,12 @@ impl Backend {
     async fn sign_in_with(self: Arc<Self>, program: &Path) -> Outcome<Option<Session>> {
         let mut command = tokio::process::Command::new(program);
         // The window has to reach the site the same way as the application.
-        if let Proxy::Custom(address) = self.load_settings().proxy
-            && let Ok(proxy) = rhentai_core::site::parse_proxy(&address)
-        {
+        let proxy = self
+            .client
+            .proxy()
+            .ok_or_else(|| Failure::new(tr("请先在「网络」中选择连接方式。")))?;
+        if let Proxy::Custom(address) = proxy {
+            let proxy = rhentai_core::site::parse_proxy(&address)?;
             command.env("RHENTAI_LOGIN_PROXY", proxy.as_str());
         }
         command.env(
@@ -476,11 +479,15 @@ impl Backend {
 
     // --- Settings -----------------------------------------------------------------------------
 
+    /// An unreadable file loses the chosen proxy, so its replacement names none that works.
     pub fn load_settings(&self) -> Settings {
-        files::read_json(&self.directory.join(SETTINGS_FILE))
-            .ok()
-            .flatten()
-            .unwrap_or_default()
+        match files::read_json(&self.directory.join(SETTINGS_FILE)) {
+            Ok(settings) => settings.unwrap_or_default(),
+            Err(_) => Settings {
+                proxy: Proxy::Custom(String::new()),
+                ..Default::default()
+            },
+        }
     }
 
     pub fn save_settings(&self, settings: &Settings) -> Outcome<()> {
@@ -572,6 +579,17 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         wait(backend.run(|b| b.choose_library(root.to_path_buf())))
+    }
+
+    #[test]
+    fn damaged_settings_never_fall_back_to_a_plain_connection() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = start(directory.path());
+        assert_eq!(backend.load_settings().proxy, Proxy::System);
+        std::fs::write(directory.path().join(SETTINGS_FILE), "broken").unwrap();
+        let proxy = backend.load_settings().proxy;
+        assert!(backend.client().set_proxy(&proxy).is_err());
+        backend.stop();
     }
 
     #[test]
