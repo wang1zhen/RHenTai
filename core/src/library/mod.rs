@@ -1,19 +1,23 @@
 pub mod download;
 pub mod files;
 pub mod image;
+pub mod shelf;
 
 use crate::site::{GalleryDetail, SiteError, SiteKind};
 use crate::ErrorCode;
 use image::VerifiedImage;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use shelf::ReadState;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 pub type Result<T> = std::result::Result<T, SiteError>;
 const DATABASE: &str = "rhentai.sqlite3";
+const BACKUP: &str = "rhentai.sqlite3.v1.bak";
+const LOCK: &str = ".lock";
 const APPLICATION_ID: i32 = 0x5248454e;
 
 pub(crate) fn invalid(message: &str) -> SiteError {
@@ -80,7 +84,7 @@ fn validate_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GalleryMetadata {
     pub site: SiteKind,
@@ -91,6 +95,9 @@ pub struct GalleryMetadata {
     pub category: String,
     pub language: Option<String>,
     pub page_count: u32,
+    /// The site's tags by namespace; unknown for books from before version 0.3.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tags: BTreeMap<String, Vec<String>>,
 }
 
 impl GalleryMetadata {
@@ -104,6 +111,7 @@ impl GalleryMetadata {
             category: detail.category.clone(),
             language: detail.language.clone(),
             page_count: detail.page_count,
+            tags: detail.tags.clone(),
         }
     }
     fn id(&self) -> Result<String> {
@@ -121,6 +129,14 @@ impl GalleryMetadata {
                     "Gallery metadata is too long or contains control characters",
                 ));
             }
+        }
+        let tags = shelf::flat_tags(&self.tags);
+        if tags.len() > 2000
+            || tags
+                .iter()
+                .any(|tag| tag.len() > 256 || tag.chars().any(char::is_control))
+        {
+            return Err(invalid("Gallery tags are too long or too many"));
         }
         gallery_id(self.site, self.gid, &self.token)
     }
@@ -190,11 +206,17 @@ impl BookManifest {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct LocalBook {
     pub id: String,
     pub metadata: GalleryMetadata,
+    /// Tags given by the user.
     pub tags: Vec<String>,
+    /// Tags from the site, such as `artist:name`.
+    pub site_tags: Vec<String>,
+    /// The last page read.
+    pub page: Option<u32>,
+    pub state: ReadState,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -245,6 +267,8 @@ pub struct TaskPage {
 pub struct LibraryStore {
     root: PathBuf,
     connection: Mutex<Connection>,
+    /// Keeps a second application from working on the same files.
+    lock: Mutex<Option<fs::File>>,
 }
 
 impl LibraryStore {
@@ -256,6 +280,9 @@ impl LibraryStore {
             "rhentai.sqlite3-wal",
             "rhentai.sqlite3-shm",
             "rhentai.sqlite3-journal",
+            BACKUP,
+            "rhentai.sqlite3.v1.bak.part",
+            LOCK,
             ".partial",
             "galleries",
             ".trash",
@@ -273,6 +300,16 @@ impl LibraryStore {
             }
             files::child(&root, Path::new(&entry.file_name()))?;
         }
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(files::child(&root, Path::new(LOCK))?)
+            .map_err(|_| io_error())?;
+        // Some network file systems have no locks; the library still works there.
+        if matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)) {
+            return Err(invalid("The library is open in another RHenTai"));
+        }
         let database = files::child(&root, Path::new(DATABASE))?;
         let existing = database.metadata().map(|m| m.len() > 0).unwrap_or(false);
         #[cfg(unix)]
@@ -288,8 +325,11 @@ impl LibraryStore {
         let connection = db(Connection::open(database))?;
         let app_id: i32 = db(connection.query_row("PRAGMA application_id", [], |row| row.get(0)))?;
         let version: u32 = db(connection.query_row("PRAGMA user_version", [], |row| row.get(0)))?;
-        if (existing && app_id != APPLICATION_ID) || version > 1 {
+        if (existing && app_id != APPLICATION_ID) || version > 2 {
             return Err(invalid("This is not a supported RHenTai library database"));
+        }
+        if version == 1 {
+            Self::back_up(&connection, &root, BACKUP)?;
         }
         db(connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, site TEXT NOT NULL, gid INTEGER NOT NULL, token TEXT NOT NULL, metadata TEXT, state TEXT NOT NULL, error TEXT);
@@ -299,7 +339,21 @@ impl LibraryStore {
             CREATE TABLE IF NOT EXISTS book_tags(book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE, tag TEXT NOT NULL REFERENCES tags(name) ON UPDATE CASCADE ON DELETE CASCADE, PRIMARY KEY(book_id,tag));
             CREATE TABLE IF NOT EXISTS progress(site TEXT NOT NULL, gid INTEGER NOT NULL, page INTEGER NOT NULL, PRIMARY KEY(site,gid));
             CREATE TABLE IF NOT EXISTS trash(id TEXT PRIMARY KEY, kind TEXT NOT NULL);
-            PRAGMA application_id=1380468046; PRAGMA user_version=1;"))?;
+            PRAGMA application_id=1380468046;"))?;
+        if version < 2 {
+            db(connection.execute_batch(
+                "BEGIN IMMEDIATE;
+                ALTER TABLE progress ADD COLUMN finished INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE progress ADD COLUMN updated_at INTEGER;
+                ALTER TABLE books ADD COLUMN title_jpn TEXT;
+                UPDATE books SET title_jpn=json_extract(manifest,'$.metadata.title_jpn');
+                CREATE TABLE site_tags(book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE, tag TEXT NOT NULL, PRIMARY KEY(book_id,tag));
+                CREATE INDEX site_tags_tag ON site_tags(tag);
+                CREATE TABLE history(site TEXT NOT NULL, gid INTEGER NOT NULL, token TEXT NOT NULL, title TEXT NOT NULL, category TEXT NOT NULL, thumb_url TEXT NOT NULL, page_count INTEGER NOT NULL, opened_at REAL NOT NULL, PRIMARY KEY(site,gid));
+                PRAGMA user_version=2;
+                COMMIT;",
+            ))?;
+        }
         for folder in [".partial", "galleries", ".trash"] {
             files::directory(&root, Path::new(folder))?;
         }
@@ -307,6 +361,7 @@ impl LibraryStore {
         let store = Self {
             root,
             connection: Mutex::new(connection),
+            lock: Mutex::new(Some(lock)),
         };
         db(store.lock()?.execute("UPDATE tasks SET state='paused',error='Interrupted by application restart; continue explicitly' WHERE state IN ('queued','scanning','downloading')", []))?;
         Ok(store)
@@ -316,6 +371,12 @@ impl LibraryStore {
         self.connection
             .lock()
             .map_err(|_| SiteError::new(ErrorCode::DatabaseError, "Library database lock failed"))
+    }
+    /// Lets another application, or another `open`, use the directory.
+    pub(crate) fn release(&self) {
+        if let Ok(mut lock) = self.lock.lock() {
+            *lock = None;
+        }
     }
     pub fn root(&self) -> &Path {
         &self.root
@@ -680,9 +741,19 @@ impl LibraryStore {
             ));
         }
         db(tx.execute(
-            "INSERT INTO books(id,manifest,title) VALUES(?1,?2,?3)",
-            params![manifest.id, json(manifest)?, manifest.metadata.title],
+            "INSERT INTO books(id,manifest,title,title_jpn) VALUES(?1,?2,?3,?4)",
+            params![
+                manifest.id,
+                json(manifest)?,
+                manifest.metadata.title,
+                manifest.metadata.title_jpn
+            ],
         ))?;
+        shelf::insert_site_tags(
+            &tx,
+            &manifest.id,
+            &shelf::flat_tags(&manifest.metadata.tags),
+        )?;
         db(tx.execute("DELETE FROM tasks WHERE id=?1", [&manifest.id]))?;
         db(tx.commit())
     }
@@ -752,26 +823,6 @@ impl LibraryStore {
             .ok_or_else(|| invalid("Local page does not exist"))?;
         let bytes = self.read_verified("galleries", id, &record)?;
         Ok((bytes, record))
-    }
-
-    pub fn books(&self, query: &str, tag: Option<&str>, offset: u32) -> Result<Vec<LocalBook>> {
-        let ids = {
-            let connection = self.lock()?;
-            let mut statement = db(connection.prepare("SELECT id FROM books WHERE deleting=0 AND title LIKE '%'||?1||'%' AND (?2 IS NULL OR EXISTS(SELECT 1 FROM book_tags WHERE book_id=books.id AND tag=?2)) ORDER BY rowid DESC LIMIT 20 OFFSET ?3"))?;
-            let values = db(
-                statement.query_map(params![query, tag, offset], |row| row.get::<_, String>(0))
-            )?;
-            db(values.collect::<rusqlite::Result<Vec<_>>>())?
-        };
-        ids.into_iter()
-            .map(|id| {
-                Ok(LocalBook {
-                    metadata: self.book(&id)?.metadata,
-                    tags: self.book_tags(&id)?,
-                    id,
-                })
-            })
-            .collect()
     }
 
     pub fn book_tags(&self, id: &str) -> Result<Vec<String>> {
@@ -844,28 +895,6 @@ impl LibraryStore {
             .lock()?
             .execute("DELETE FROM tags WHERE name=?1", [tag]))?;
         Ok(())
-    }
-
-    pub fn save_progress(&self, site: SiteKind, gid: u64, page: u32) -> Result<()> {
-        if gid == 0 || page == 0 || page > 100_000 {
-            return Err(invalid("Invalid reading progress"));
-        }
-        db(self.lock()?.execute("INSERT INTO progress(site,gid,page) VALUES(?1,?2,?3) ON CONFLICT(site,gid) DO UPDATE SET page=excluded.page", params![site_name(site), sql_gid(gid)?, page]))?;
-        Ok(())
-    }
-
-    pub fn progress(&self, site: SiteKind, gid: u64) -> Result<Option<u32>> {
-        if gid == 0 {
-            return Err(invalid("Invalid gallery ID"));
-        }
-        db(self
-            .lock()?
-            .query_row(
-                "SELECT page FROM progress WHERE site=?1 AND gid=?2",
-                params![site_name(site), sql_gid(gid)?],
-                |row| row.get(0),
-            )
-            .optional())
     }
 
     pub fn remove_book(&self, id: &str) -> Result<()> {

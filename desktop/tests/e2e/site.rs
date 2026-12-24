@@ -178,7 +178,7 @@ fn detail(state: &State, origin: &str) -> String {
     }
     let average = state.ratings.last().map_or(4., |half| *half as f64 / 2.);
     format!(
-        r#"<html><h1 id="gn">{TITLE}</h1><div id="gd1"><div style="background:url({origin}/img/1.png)"></div></div><div id="gdc"><div class="cs">Manga</div></div><table id="gdd"><tr><td class="gdt1">Length:</td><td class="gdt2">{PAGES} pages</td></tr><tr><td class="gdt1">Language:</td><td class="gdt2">Chinese</td></tr></table><div id="taglist"><table><tr><td class="tc">female:</td><td><div id="td_female:big_hat"><a>big hat</a></div></td></tr></table></div><div id="rating_image" class="ir" style="background-position:-16px -1px"></div><span id="rating_label">Average: {average}</span><span id="rating_count">1</span><div id="gdt">{thumbs}</div><div id="cdiv"><div class="c1"><div class="c2"><div class="c3">Posted on 1 October 2026, 12:00 by: <a href="https://forums.e-hentai.org/index.php?showuser=100">Synthetic account</a></div><div class="c4"><a onclick="edit_comment(1)">Edit</a></div><div class="c5"><span>0</span></div></div><div class="c6" id="comment_1">{text}</div></div></div><script>var gid = 42; var token = "abcdef0123"; var apiuid = 100; var apikey = "fixture-api-key";</script></html>"#
+        r#"<html><h1 id="gn">{TITLE}</h1><div id="gd1"><div style="background:url({origin}/img/1.png)"></div></div><div id="gdc"><div class="cs">Manga</div></div><table id="gdd"><tr><td class="gdt1">Length:</td><td class="gdt2">{PAGES} pages</td></tr><tr><td class="gdt1">Language:</td><td class="gdt2">Chinese</td></tr></table><div id="taglist"><table><tr><td class="tc">female:</td><td><div id="td_female:big_hat"><a>big hat</a></div></td></tr></table></div><div id="rating_image" class="ir" style="background-position:-16px -1px"></div><span id="rating_label">Average: {average}</span><span id="rating_count">1</span><div id="gnd">There are newer versions of this gallery available:<br><a href="https://e-hentai.org/g/43/abcdef0123/">{TITLE} 2</a>, added 2026-12-01</div><div id="gdt">{thumbs}</div><div id="cdiv"><div class="c1"><div class="c2"><div class="c3">Posted on 1 October 2026, 12:00 by: <a href="https://forums.e-hentai.org/index.php?showuser=100">Synthetic account</a></div><div class="c4"><a onclick="edit_comment(1)">Edit</a></div><div class="c5"><span>0</span></div></div><div class="c6" id="comment_1">{text}</div></div></div><script>var gid = 42; var token = "abcdef0123"; var apiuid = 100; var apikey = "fixture-api-key";</script></html>"#
     )
 }
 
@@ -221,7 +221,17 @@ fn respond(
     }
     match (method, path) {
         ("GET", "/") => html(listing(origin)),
+        ("GET", "/popular" | "/watched" | "/toplist.php") => html(listing(origin)),
         ("GET", "/g/42/abcdef0123/") => html(detail(state, origin)),
+        ("GET", "/g/43/abcdef0123/") => html(format!(
+            r#"<html><h1 id="gn">{TITLE} 2</h1><table id="gdd"><tr><td class="gdt1">Length:</td><td class="gdt2">1 page</td></tr></table><div id="gdt"><a href="https://e-hentai.org/s/0000000001/43-1"><img src="{origin}/img/1.png"></a></div><script>var gid = 43; var token = "abcdef0123"; var apiuid = 100; var apikey = "fixture-api-key";</script></html>"#
+        )),
+        ("GET", "/repos/wang1zhen/RHenTai/releases/latest") => {
+            html(r#"{"tag_name":"v99.0.0","html_url":"https://github.com/wang1zhen/RHenTai/releases/tag/v99.0.0"}"#.into())
+        }
+        ("GET", path) if path.contains("EhTagTranslation") => html(
+            r#"{"data":[{"namespace":"female","data":{"big hat":{"name":"大帽子"}}}]}"#.into(),
+        ),
         ("POST", "/g/42/abcdef0123/") => {
             state
                 .comments

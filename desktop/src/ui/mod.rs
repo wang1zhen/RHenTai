@@ -1,6 +1,7 @@
 pub mod browse;
 pub mod detail;
 pub mod downloads;
+pub mod history;
 pub mod images;
 pub mod library;
 pub mod reader;
@@ -9,8 +10,10 @@ pub mod shell;
 pub mod theme;
 
 use crate::backend::{Backend, Session};
-use crate::failure::Failure;
+use crate::failure::{Failure, Outcome};
+use crate::i18n::{tr, trf};
 use crate::settings::Settings;
+use crate::translation::Translations;
 use gpui_kit::assets::{IconName, icon_assets};
 use gpui_kit::component::{
     button::ButtonVariant, dialog::DialogButtonProps, searchable_list::SearchableListItem,
@@ -18,6 +21,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use images::Images;
+use rhentai_core::site::Release;
 use std::sync::Arc;
 
 /// State shared by every view.
@@ -28,6 +32,9 @@ pub struct AppState {
     pub session: Session,
     /// Site-side favorite category names, known once the favorites page was read.
     pub favorite_names: Vec<String>,
+    pub translations: Option<Arc<Translations>>,
+    /// A release newer than this program, once one was found.
+    pub newer: Option<Release>,
 }
 
 impl AppState {
@@ -42,6 +49,48 @@ impl AppState {
             self.session.warning = Some(failure.message);
         }
         cx.notify();
+    }
+
+    /// The Chinese name of a site tag, if known and wanted.
+    pub fn tag_name(&self, namespace: &str, tag: &str) -> Option<SharedString> {
+        self.translations
+            .as_ref()
+            .filter(|_| self.settings.translate_tags)
+            .and_then(|names| names.name(namespace, tag))
+            .map(|name| name.to_owned().into())
+    }
+
+    /// Reads downloaded translations in the background; without any, nothing changes.
+    pub fn load_translations(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.translate_tags || self.translations.is_some() {
+            return;
+        }
+        let work = self.backend.run(|backend| backend.load_translations());
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(names) => this.translations = names.map(Arc::new),
+                    Err(failure) => this.session.warning = Some(failure.message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Asks GitHub for a newer release; the task returns whether there is one.
+    pub fn check_updates(&mut self, cx: &mut Context<Self>) -> Task<Outcome<bool>> {
+        let work = self.backend.run(|backend| backend.newer_release());
+        cx.spawn(async move |this, cx| {
+            let newer = work.await?;
+            let found = newer.is_some();
+            let _ = this.update(cx, |this, cx| {
+                this.newer = newer;
+                cx.notify();
+            });
+            Ok(found)
+        })
     }
 
     pub fn refresh_session(&mut self, cx: &mut Context<Self>) {
@@ -93,7 +142,7 @@ pub fn confirm(
             .button_props(
                 DialogButtonProps::default()
                     .ok_text(action.clone())
-                    .cancel_text("取消")
+                    .cancel_text(tr("取消"))
                     .show_cancel(true)
                     .ok_variant(if danger {
                         ButtonVariant::Danger
@@ -116,6 +165,7 @@ icon_assets!(
         RefreshCw,
         FolderOpen,
         BookOpen,
+        Clock,
         TriangleAlert
     ]
 );
@@ -176,7 +226,7 @@ fn message(
 
 pub fn failure_box(failure: &Failure, cx: &App) -> impl IntoElement + use<> {
     let text = match failure.code {
-        Some(code) => format!("{}（{code:?}）", failure.message),
+        Some(code) => trf!("{}（{}）", failure.message, format!("{code:?}")),
         None => failure.message.clone(),
     };
     message(

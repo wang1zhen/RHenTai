@@ -51,6 +51,14 @@ pub struct GalleryComment {
     pub plain_text: String,
 }
 
+/// Another upload of the same gallery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GalleryVersion {
+    pub gid: u64,
+    pub token: String,
+    pub title: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GalleryDetail {
     pub gid: u64,
@@ -71,6 +79,8 @@ pub struct GalleryDetail {
     pub favorite_slot: Option<u8>,
     pub favorite_name: Option<String>,
     pub tags: BTreeMap<String, Vec<String>>,
+    /// Later uploads that replace this one, oldest first.
+    pub newer_versions: Vec<GalleryVersion>,
     pub thumbnails: Vec<GalleryThumbnail>,
     pub current_thumb_page: u32,
     pub total_thumb_pages: u32,
@@ -372,7 +382,29 @@ fn parse_cursor_links(doc: &Html) -> (Option<String>, Option<String>) {
             extract_query_param(href, "prev").or_else(|| extract_query_param(href, "page"))
         });
 
+    if next_cursor.is_none() && prev_cursor.is_none() {
+        return parse_numbered_pages(doc);
+    }
     (next_cursor, prev_cursor)
+}
+
+/// Rankings are numbered from 0 (`p=`) and mark the current page in a `.ptt` table.
+fn parse_numbered_pages(doc: &Html) -> (Option<String>, Option<String>) {
+    let current = doc
+        .select(&sel("table.ptt td.ptds"))
+        .next()
+        .and_then(|cell| cell.text().collect::<String>().trim().parse::<u32>().ok());
+    let Some(current) = current.filter(|page| *page > 0) else {
+        return (None, None);
+    };
+    let more = doc
+        .select(&sel("table.ptt a[href]"))
+        .filter_map(|link| link.text().collect::<String>().trim().parse::<u32>().ok())
+        .any(|page| page > current);
+    (
+        more.then(|| current.to_string()),
+        (current > 1).then(|| (current - 2).to_string()),
+    )
 }
 
 /// Parses a gallery detail HTML page, extracting metadata, tags, thumbnail page info,
@@ -526,6 +558,17 @@ pub fn parse_gallery_detail_html(
     };
 
     let tags = parse_detail_tags(&doc);
+    let newer_versions = doc
+        .select(&sel("#gnd a[href]"))
+        .filter_map(|link| {
+            let (gid, token) = parse_gallery_url_gid_token(link.value().attr("href")?)?;
+            Some(GalleryVersion {
+                gid,
+                token,
+                title: normalize_inline_ws(&link.text().collect::<String>()),
+            })
+        })
+        .collect();
     let thumbnails = parse_detail_thumbnails(&doc, site)?;
     let (current_thumb_page, total_thumb_pages) = parse_detail_thumb_pagination(&doc);
     let comments = parse_comments_from_doc(&doc)?;
@@ -550,6 +593,7 @@ pub fn parse_gallery_detail_html(
             favorite_slot,
             favorite_name,
             tags,
+            newer_versions,
             thumbnails,
             current_thumb_page,
             total_thumb_pages,

@@ -64,7 +64,11 @@ impl Temporary {
 }
 impl Drop for Temporary {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.base).unwrap();
+        let removed = fs::remove_dir_all(&self.base);
+        // Windows refuses while a worker still has a file open; a second panic would hide the first.
+        if cfg!(unix) && !std::thread::panicking() {
+            removed.unwrap();
+        }
     }
 }
 
@@ -371,10 +375,14 @@ async fn completes_with_three_image_requests_in_parallel_then_reads_offline_with
     let id = service.enqueue(SiteKind::Eh, 42, "abcdef0123").unwrap();
     server.wait_images(3).await;
     assert_eq!(server.web.active.load(Ordering::SeqCst), 3);
-    assert!(service.store().books("", None, 0).unwrap().is_empty());
+    assert!(service
+        .store()
+        .find_books(&books("", None, 0))
+        .unwrap()
+        .is_empty());
     server.release();
     until(&service, |s| {
-        s.store().books("", None, 0).unwrap().len() == 1 && !s.status().unwrap().busy
+        s.store().find_books(&books("", None, 0)).unwrap().len() == 1 && !s.status().unwrap().busy
     })
     .await;
     assert_eq!(server.web.maximum.load(Ordering::SeqCst), 3);
@@ -428,7 +436,7 @@ async fn pauses_and_restarts_without_network_then_resumes_skipping_verified_page
     server.release();
     service.resume(&id).unwrap();
     until(&service, |s| {
-        s.store().books("", None, 0).unwrap().len() == 1 && !s.status().unwrap().busy
+        s.store().find_books(&books("", None, 0)).unwrap().len() == 1 && !s.status().unwrap().busy
     })
     .await;
     assert_eq!(server.count(42, 1), 1);
@@ -456,7 +464,7 @@ async fn bounded_image_retries_succeed_but_corrupt_or_unsupported_pages_never_en
         until(&service, |s| {
             !s.status().unwrap().busy
                 && if expected == "complete" {
-                    s.store().books("", None, 0).unwrap().len() == 1
+                    s.store().find_books(&books("", None, 0)).unwrap().len() == 1
                 } else {
                     s.tasks()
                         .unwrap()
@@ -468,7 +476,11 @@ async fn bounded_image_retries_succeed_but_corrupt_or_unsupported_pages_never_en
         if expected == "complete" {
             assert_eq!(server.count(42, 2), 2);
         } else {
-            assert!(service.store().books("", None, 0).unwrap().is_empty());
+            assert!(service
+                .store()
+                .find_books(&books("", None, 0))
+                .unwrap()
+                .is_empty());
             assert!(server.count(42, 2) <= 3);
             let error = service.tasks().unwrap().remove(0).error.unwrap();
             assert!(!error.contains(&server.web.origin));
@@ -484,7 +496,8 @@ async fn bounded_image_retries_succeed_but_corrupt_or_unsupported_pages_never_en
                 let id = service.tasks().unwrap()[0].id.clone();
                 service.resume(&id).unwrap();
                 until(&service, |s| {
-                    s.store().books("", None, 0).unwrap().len() == 1 && !s.status().unwrap().busy
+                    s.store().find_books(&books("", None, 0)).unwrap().len() == 1
+                        && !s.status().unwrap().busy
                 })
                 .await;
             }
@@ -543,7 +556,11 @@ async fn quota_pauses_queued_galleries_and_session_clear_cancels_active_network_
             .unwrap()
             .iter()
             .all(|target| !target.starts_with("/g/43/")));
-        assert!(service.store().books("", None, 0).unwrap().is_empty());
+        assert!(service
+            .store()
+            .find_books(&books("", None, 0))
+            .unwrap()
+            .is_empty());
         service.close().await.unwrap();
     }
 }
@@ -565,7 +582,11 @@ async fn cancel_is_durable_requested_work_and_cleans_partial_after_network_jobs_
     for directory in [".partial", "galleries", ".trash"] {
         assert!(!temp.root.join(directory).join(&id).exists());
     }
-    assert!(service.store().books("", None, 0).unwrap().is_empty());
+    assert!(service
+        .store()
+        .find_books(&books("", None, 0))
+        .unwrap()
+        .is_empty());
     service.close().await.unwrap();
 }
 
@@ -577,7 +598,7 @@ async fn offline_pages_deletion_and_unindexed_directories_never_touch_the_networ
     ready(&service).await;
     let id = service.enqueue(SiteKind::Eh, 42, "abcdef0123").unwrap();
     until(&service, |s| {
-        s.store().books("", None, 0).unwrap().len() == 1 && !s.status().unwrap().busy
+        s.store().find_books(&books("", None, 0)).unwrap().len() == 1 && !s.status().unwrap().busy
     })
     .await;
     let before = server.requests();
@@ -595,7 +616,11 @@ async fn offline_pages_deletion_and_unindexed_directories_never_touch_the_networ
         s.status().unwrap().pending_deletions == 0 && !s.status().unwrap().busy
     })
     .await;
-    assert!(service.store().books("", None, 0).unwrap().is_empty());
+    assert!(service
+        .store()
+        .find_books(&books("", None, 0))
+        .unwrap()
+        .is_empty());
     service.close().await.unwrap();
     drop(service);
     let unindexed = temp.root.join("galleries").join("eh-99-abcdef0123");
@@ -604,7 +629,11 @@ async fn offline_pages_deletion_and_unindexed_directories_never_touch_the_networ
     let reopened = LibraryService::open(&temp.root, server.client()).unwrap();
     ready(&reopened).await;
     assert_eq!(reopened.status().unwrap().unindexed_directories, 1);
-    assert!(reopened.store().books("", None, 0).unwrap().is_empty());
+    assert!(reopened
+        .store()
+        .find_books(&books("", None, 0))
+        .unwrap()
+        .is_empty());
     assert!(reopened.enqueue(SiteKind::Eh, 99, "abcdef0123").is_err());
     assert_eq!(fs::read(unindexed.join("user-notes")).unwrap(), b"keep me");
     reopened.close().await.unwrap();
@@ -630,6 +659,7 @@ async fn maximum_metadata_and_tags_are_stored_and_paginated() {
             category: "\\".repeat(128),
             language: Some("\"".repeat(128)),
             page_count: 1,
+            ..Default::default()
         };
         store
             .register_pages(&id, &metadata, &[(1, "1111111111".into())])
@@ -638,11 +668,11 @@ async fn maximum_metadata_and_tags_are_stored_and_paginated() {
         store.finalize(&id).unwrap();
         store.set_tags(&id, &tags).unwrap();
     }
-    let first = store.books("", None, 0).unwrap();
+    let first = store.find_books(&books("", None, 0)).unwrap();
     assert_eq!(first.len(), 20);
     assert_eq!(first[0].tags.len(), 100);
-    assert_eq!(store.books("", None, 20).unwrap().len(), 11);
-    assert!(store.books("", None, 40).unwrap().is_empty());
+    assert_eq!(store.find_books(&books("", None, 20)).unwrap().len(), 11);
+    assert!(store.find_books(&books("", None, 40)).unwrap().is_empty());
     assert_eq!(server.requests(), 0);
 }
 
@@ -716,7 +746,7 @@ async fn persistence_failure_stops_the_actor_and_rejects_new_downloads_instead_o
     let next = LibraryService::open(&alternate, server.client()).unwrap();
     service.close().await.unwrap();
     ready(&next).await;
-    assert_eq!(next.store().root(), alternate);
+    assert_eq!(next.store().root(), alternate.canonicalize().unwrap());
     next.close().await.unwrap();
 }
 
@@ -763,7 +793,11 @@ async fn rejected_verified_update_is_fatal_even_when_other_database_reads_and_up
         .iter()
         .all(|target| !target.starts_with("/g/43/")));
     assert!(service.enqueue(SiteKind::Eh, 44, "abcdef0123").is_err());
-    assert!(service.store().books("", None, 0).unwrap().is_empty());
+    assert!(service
+        .store()
+        .find_books(&books("", None, 0))
+        .unwrap()
+        .is_empty());
     service.close().await.unwrap();
 }
 
@@ -779,7 +813,7 @@ async fn database_fault_from_another_library_call_also_stops_active_and_queued_d
     let connection = rusqlite::Connection::open(temp.root.join("rhentai.sqlite3")).unwrap();
     connection.execute_batch("CREATE TRIGGER fail_progress BEFORE INSERT ON progress BEGIN SELECT RAISE(ABORT, 'injected failure'); END;").unwrap();
     let error = service
-        .storage_result(service.store().save_progress(SiteKind::Eh, 42, 1))
+        .storage_result(service.store().save_progress(SiteKind::Eh, 42, 1, false))
         .unwrap_err();
     assert_eq!(error.code, rhentai_core::ErrorCode::DatabaseError);
     until(&service, |s| {
@@ -845,7 +879,11 @@ async fn finalization_and_explicit_recovery_io_failures_preserve_the_task_and_pa
         .join(&first)
         .join("gallery.json")
         .is_file());
-    assert!(service.store().books("", None, 0).unwrap().is_empty());
+    assert!(service
+        .store()
+        .find_books(&books("", None, 0))
+        .unwrap()
+        .is_empty());
     assert!(server
         .web
         .requests
@@ -885,7 +923,7 @@ async fn finalization_and_explicit_recovery_io_failures_preserve_the_task_and_pa
     let requests = server.requests();
     service.resume(&first).unwrap();
     until(&service, |s| {
-        !s.status().unwrap().busy && s.store().books("", None, 0).unwrap().len() == 1
+        !s.status().unwrap().busy && s.store().find_books(&books("", None, 0)).unwrap().len() == 1
     })
     .await;
     assert_eq!(
@@ -895,4 +933,13 @@ async fn finalization_and_explicit_recovery_io_failures_preserve_the_task_and_pa
     );
     assert_eq!(service.tasks().unwrap()[0].state, "paused");
     service.close().await.unwrap();
+}
+
+fn books(text: &str, tag: Option<&str>, offset: u32) -> rhentai_core::library::shelf::BookQuery {
+    rhentai_core::library::shelf::BookQuery {
+        text: text.into(),
+        tag: tag.map(Into::into),
+        offset,
+        ..Default::default()
+    }
 }

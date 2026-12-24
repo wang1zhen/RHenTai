@@ -2,6 +2,7 @@
 //! keyring. Without a working keyring the session stays in memory; it is never stored in plain text.
 use crate::failure::{Failure, Outcome};
 use crate::files;
+use crate::i18n::{tr, trf};
 use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
     aead::{Aead, KeyInit},
@@ -73,44 +74,51 @@ impl SessionStore {
 
     /// Stores renewed cookies of the same account; the stored ones stay if this fails.
     pub fn save(&self, cookies: &[StoredCookie]) -> Outcome<()> {
-        let unavailable =
-            |_| Failure::new("系统钥匙串不可用，登录仅在本次运行有效，关闭应用后需要重新登录。");
+        let unavailable = |_| {
+            Failure::new(tr(
+                "系统钥匙串不可用，登录仅在本次运行有效，关闭应用后需要重新登录。",
+            ))
+        };
         let key = match self.keys.load().map_err(unavailable)? {
             Some(key) => key,
             None => {
                 let mut key = Key::default();
-                getrandom::fill(&mut key).map_err(|_| Failure::new("系统随机数不可用。"))?;
+                getrandom::fill(&mut key).map_err(|_| Failure::new(tr("系统随机数不可用。")))?;
                 self.keys.store(&key).map_err(unavailable)?;
                 key
             }
         };
         let mut nonce = [0u8; NONCE_BYTES];
-        getrandom::fill(&mut nonce).map_err(|_| Failure::new("系统随机数不可用。"))?;
-        let plain = serde_json::to_vec(cookies).map_err(|_| Failure::new("会话无法编码。"))?;
+        getrandom::fill(&mut nonce).map_err(|_| Failure::new(tr("系统随机数不可用。")))?;
+        let plain = serde_json::to_vec(cookies).map_err(|_| Failure::new(tr("会话无法编码。")))?;
         let sealed = XChaCha20Poly1305::new(&key.into())
             .encrypt(XNonce::from_slice(&nonce), plain.as_slice())
-            .map_err(|_| Failure::new("会话加密失败。"))?;
+            .map_err(|_| Failure::new(tr("会话加密失败。")))?;
         let mut bytes = nonce.to_vec();
         bytes.extend(sealed);
         files::write(&self.path, &bytes)
-            .map_err(|_| Failure::new("登录信息无法写入磁盘，仅在本次运行有效。"))
+            .map_err(|_| Failure::new(tr("登录信息无法写入磁盘，仅在本次运行有效。")))
     }
 
     /// The stored, unexpired cookies; empty when nobody is signed in.
     pub fn load(&self) -> Outcome<Vec<StoredCookie>> {
         let Some(bytes) = files::read(&self.path)
-            .map_err(|_| Failure::new("已保存的登录信息无法读取，请重新登录。"))?
+            .map_err(|_| Failure::new(tr("已保存的登录信息无法读取，请重新登录。")))?
         else {
             return Ok(Vec::new());
         };
         // A locked keyring may work next time, so the file is kept in that case.
         let key = self.keys.load().map_err(|_| {
-            Failure::new("系统钥匙串不可用，暂时无法恢复登录。解锁后重启，或重新登录。")
+            Failure::new(tr(
+                "系统钥匙串不可用，暂时无法恢复登录。解锁后重启，或重新登录。",
+            ))
         })?;
         let cookies = key.and_then(|key| open(&key, &bytes));
         let Some(cookies) = cookies else {
             let _ = files::remove(&self.path);
-            return Err(Failure::new("已保存的登录信息损坏，已清除，请重新登录。"));
+            return Err(Failure::new(tr(
+                "已保存的登录信息损坏，已清除，请重新登录。",
+            )));
         };
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -129,7 +137,7 @@ impl SessionStore {
     pub fn clear(&self) -> Outcome<()> {
         files::remove(&self.path)
             .and(files::remove(&self.legacy))
-            .map_err(|_| Failure::new("登录文件未能删除，请检查配置目录权限后再次退出登录。"))
+            .map_err(|_| Failure::new(tr("登录文件未能删除，请检查配置目录权限后再次退出登录。")))
     }
 }
 
@@ -167,7 +175,7 @@ pub fn parse_pasted(text: &str) -> Outcome<Vec<StoredCookie>> {
             continue;
         }
         if !value.bytes().all(|b| b.is_ascii_graphic() && b != b',') {
-            return Err(Failure::new(format!("{name} 的内容含有无效字符。")));
+            return Err(Failure::new(trf!("{} 的内容含有无效字符。", name)));
         }
         let domain = if name == "igneous" {
             "exhentai.org"
@@ -184,9 +192,9 @@ pub fn parse_pasted(text: &str) -> Outcome<Vec<StoredCookie>> {
 pub fn accept(mut cookies: Vec<StoredCookie>) -> Outcome<Vec<StoredCookie>> {
     for name in ["ipb_member_id", "ipb_pass_hash"] {
         let Some(found) = cookies.iter().find(|cookie| cookie.name == name) else {
-            return Err(Failure::new(
+            return Err(Failure::new(tr(
                 "没有找到 ipb_member_id 和 ipb_pass_hash。登录时请勾选 Remember me。",
-            ));
+            )));
         };
         let value = found.value.clone();
         if !cookies

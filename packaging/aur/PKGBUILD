@@ -1,0 +1,29 @@
+# Builds a tagged release from source: run `makepkg -si` in this directory.
+pkgname=rhentai
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='Desktop reader for E-Hentai / ExHentai galleries with an offline library'
+arch=('x86_64')
+url='https://github.com/wang1zhen/RHenTai'
+license=('WTFPL')
+depends=('dbus' 'gcc-libs' 'glibc' 'gtk3' 'hicolor-icon-theme' 'libxcb' 'libxkbcommon'
+         'libxkbcommon-x11' 'vulkan-driver' 'webkit2gtk-4.1')
+makedepends=('git' 'python' 'rustup')
+optdepends=('org.freedesktop.secrets: stay signed in after a restart')
+# The bundled C code does not link with makepkg's link-time optimization.
+options=('!lto' '!debug')
+source=("$pkgname::git+$url.git#tag=v$pkgver")
+sha256sums=('SKIP')
+
+build() {
+  cd "$pkgname"
+  python scripts/package.py
+}
+
+package() {
+  cd "$pkgname/release/next/RHenTai-$pkgver-linux-$CARCH"
+  install -d "$pkgdir/usr"
+  cp -r bin share "$pkgdir/usr/"
+  install -d "$pkgdir/usr/share/licenses/$pkgname"
+  ln -s /usr/share/doc/rhentai/THIRD-PARTY-NOTICES/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

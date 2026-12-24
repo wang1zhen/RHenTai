@@ -1,6 +1,7 @@
 //! Where the reader gets its pages, and how pages pair up into spreads.
 use crate::backend::Backend;
 use crate::failure::{Failure, Outcome};
+use crate::i18n::tr;
 use rhentai_core::site::{GalleryDetail, GalleryDetailRequest, GalleryPageRequest, SiteKind};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -9,12 +10,13 @@ use url::Url;
 #[derive(Clone)]
 struct Online {
     token: String,
-    per_index: u32,
     links: Arc<tokio::sync::Mutex<Links>>,
 }
 
 #[derive(Default)]
 struct Links {
+    /// Pages per index page; unknown until one was read.
+    per_index: Option<u32>,
     tokens: HashMap<u32, String>,
     /// Handed back to the site on retry so it picks a different image server.
     reload: HashMap<u32, String>,
@@ -31,14 +33,29 @@ pub struct Book {
 }
 
 impl Book {
-    pub fn local(book: &rhentai_core::library::LocalBook) -> Self {
+    pub fn local(id: &str, metadata: &rhentai_core::library::GalleryMetadata) -> Self {
         Self {
-            site: book.metadata.site,
-            gid: book.metadata.gid,
-            title: book.metadata.title.clone(),
-            total: book.metadata.page_count,
+            site: metadata.site,
+            gid: metadata.gid,
+            title: metadata.title.clone(),
+            total: metadata.page_count,
             online: None,
-            local: book.id.clone(),
+            local: id.to_owned(),
+        }
+    }
+
+    /// Continues a gallery without reading its page first; the links are looked up when needed.
+    pub fn resume(visit: &rhentai_core::library::shelf::Visit) -> Self {
+        Self {
+            site: visit.site,
+            gid: visit.gid,
+            title: visit.title.clone(),
+            total: visit.page_count.max(1),
+            online: Some(Online {
+                token: visit.token.clone(),
+                links: Arc::default(),
+            }),
+            local: String::new(),
         }
     }
 
@@ -68,8 +85,8 @@ impl Book {
             total: detail.page_count.max(1),
             online: Some(Online {
                 token: detail.token.clone(),
-                per_index,
                 links: Arc::new(tokio::sync::Mutex::new(Links {
+                    per_index: Some(per_index),
                     tokens,
                     ..Default::default()
                 })),
@@ -93,24 +110,31 @@ impl Book {
         let image_url = {
             // Held across the lookup so neighbouring pages do not fetch the same index twice.
             let mut links = online.links.lock().await;
-            if !links.tokens.contains_key(&page) {
+            // At most two lookups: the first page tells how many pages an index lists.
+            while !links.tokens.contains_key(&page) {
+                let known = links.per_index;
+                let wanted = known.map_or(0, |count| (page - 1) / count);
                 let index = client
                     .fetch_gallery_detail(GalleryDetailRequest {
                         gid: self.gid,
                         token: online.token.clone(),
                         site: self.site,
-                        thumb_page: Some((page - 1) / online.per_index),
+                        thumb_page: Some(wanted),
                     })
                     .await?;
+                links.per_index = known.or(Some((index.thumbnails.len() as u32).max(1)));
                 for thumb in index.thumbnails {
                     links.tokens.insert(thumb.page_number, thumb.page_token);
+                }
+                if known.is_some() {
+                    break;
                 }
             }
             let page_token = links
                 .tokens
                 .get(&page)
                 .cloned()
-                .ok_or_else(|| Failure::new("没有找到这一页的链接，请重新打开画廊。"))?;
+                .ok_or_else(|| Failure::new(tr("没有找到这一页的链接，请重新打开画廊。")))?;
             let reload_key = links.reload.remove(&page);
             let found = client
                 .fetch_image_page(GalleryPageRequest {

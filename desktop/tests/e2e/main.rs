@@ -19,6 +19,7 @@ struct App {
 impl App {
     fn start(site: &Site, profile: &Path) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_rhentai"))
+            .env("LC_ALL", "zh_CN.UTF-8")
             .env("RHENTAI_DATA_DIR", profile)
             .env("RHENTAI_FIXTURE_ORIGIN", &site.origin)
             .env("RHENTAI_FIXTURE_CA", &site.certificate)
@@ -119,6 +120,14 @@ impl App {
         self.click(&format!("role:listitem label:{option}"));
     }
 
+    fn alert(&mut self, text: &str) {
+        self.until("role:alert", |found| {
+            found
+                .iter()
+                .any(|item| item["label"].to_string().contains(text))
+        });
+    }
+
     fn shot(&mut self, name: &str) {
         if let Some(directory) = &self.shots {
             std::thread::sleep(Duration::from_millis(400));
@@ -182,8 +191,50 @@ fn browse_read_write_download_and_read_offline() {
     });
     app.shot("02-settings");
 
+    // Connection, tag names and updates; GitHub is asked only on request.
+    app.scroll_to("label:网络：直接连接", -300);
+    app.click("label:网络：直接连接");
+    app.alert("连接方式已更改");
+    app.write("label:代理地址", "ftp://nowhere:1");
+    app.click("label:网络：使用此代理");
+    app.alert("代理地址无效");
+    assert_eq!(site.count(|line| line.contains("EhTag")), 0);
+    app.scroll_to("label:下载翻译", -300);
+    app.click("label:下载翻译");
+    app.alert("已下载 1 个标签");
+    app.scroll_to("label:检查更新", -300);
+    app.click("label:检查更新");
+    app.alert("有新版本可以下载");
+    app.wait("label:打开下载页");
+    app.shot("12-settings-end");
+    app.scroll_to("label:语言：English", 300);
+    app.click("label:语言：English");
+    app.wait("label:Settings");
+    app.shot("13-english");
+    app.click("label:\"Language: 中文\"");
+
     // Search, filter and open.
     app.click("label:浏览与站点收藏");
+    for (tab, path) in [
+        ("热门", "GET /popular"),
+        ("排行榜", "GET /toplist.php?tl=15"),
+        ("近一月", "GET /toplist.php?tl=13"),
+        ("订阅", "GET /watched"),
+    ] {
+        app.click(&format!("label:{tab}"));
+        wait_until(tab, || site.count(|line| line == path) == 1);
+        app.wait("label:\"Fixture book\"");
+    }
+    app.click("label:画廊");
+    app.write("label:搜索", "帽");
+    app.click("label:\"大帽子 · female:big hat\"");
+    app.click("label:开始搜索");
+    wait_until("translated search", || {
+        site.count(|line| line.contains("f_search=female%3A%22big+hat%24%22")) == 1
+    });
+    app.write("label:搜索", "x");
+    app.key("ctrl-a");
+    app.key("backspace");
     app.click("label:Manga");
     wait_until("category filter", || {
         site.count(|line| line.contains("f_cats=1019")) == 1
@@ -197,7 +248,7 @@ fn browse_read_write_download_and_read_offline() {
     app.shot("03-results");
     app.click("label:\"Fixture book\"");
     app.wait("label:开始阅读");
-    app.wait("label:\"big hat\"");
+    app.wait("label:大帽子");
     app.shot("04-detail");
 
     // Read online: keys, page jump, and recovery from a failed image.
@@ -215,6 +266,18 @@ fn browse_read_write_download_and_read_offline() {
     app.wait("label:\"第 3 页\"");
     app.key("home");
     app.wait("label:\"第 1 页\"");
+    app.click("label:连续滚动");
+    app.key("down");
+    app.wait("label:\"第 1 页\"");
+    app.wait("label:\"第 2 页\"");
+    app.shot("14-continuous");
+    app.key("pagedown");
+    app.key("pagedown");
+    app.key("pagedown");
+    app.wait("label:\"第 3 页\"");
+    app.key("home");
+    app.wait("label:\"第 1 页\"");
+    app.click("label:连续滚动");
     app.click("label:双页");
     app.key("right");
     app.wait("label:\"第 2 页\"");
@@ -268,6 +331,36 @@ fn browse_read_write_download_and_read_offline() {
     app.click("label:本地书库");
     app.wait("label:\"阅读：Fixture book\"");
     app.shot("09-library");
+    // Reading to the end earlier marked it finished, and a newer upload is found on request.
+    app.choose("按阅读状态筛选", "未读");
+    app.gone("label:\"阅读：Fixture book\"");
+    app.choose("按阅读状态筛选", "已读完");
+    app.wait("label:\"阅读：Fixture book\"");
+    app.click("label:检查本页各书的新版本");
+    app.alert("1 本书有新版本");
+    app.shot("15-newer");
+    app.click("label:\"有新版本：Fixture book\"");
+    wait_until("newer version", || {
+        site.count(|line| line.starts_with("GET /g/43/abcdef0123/")) == 1
+    });
+    app.click("label:返回列表");
+
+    // What is already here is not downloaded again.
+    app.click("label:多选下载");
+    app.click("label:\"Fixture book\"");
+    app.click("label:下载所选");
+    app.alert("已在书库中");
+
+    // History leads back to the last position, from the local copy.
+    app.click("label:阅读历史");
+    app.wait("label:\"继续阅读：Fixture book 2\"");
+    app.shot("16-history");
+    app.click("label:\"继续阅读：Fixture book\"");
+    app.wait("label:\"第 3 页\"");
+    app.key("escape");
+    app.click("label:清空历史");
+    app.click("label:确认清空");
+    app.gone("label:\"继续阅读：Fixture book\"");
     let book = profile.join("library/galleries/eh-42-abcdef0123");
     for page in 1..=3 {
         let saved = std::fs::read(book.join(format!("{page:06}.png"))).unwrap();

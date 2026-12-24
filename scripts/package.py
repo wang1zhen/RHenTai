@@ -16,6 +16,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -202,7 +203,11 @@ def main():
         archive = f"{folder}.zip"
         run("ditto", "-c", "-k", "--keepParent", folder / "RHenTai.app", archive)
     elif system == "windows":
-        archive = shutil.make_archive(str(folder), "zip", OUTPUT, name)
+        archive = f"{folder}.zip"
+        # Some crates carry file dates older than the ZIP format can express.
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as bundle:
+            for entry in sorted(folder.rglob("*")):
+                bundle.write(entry, entry.relative_to(OUTPUT))
     else:
         archive = f"{folder}.tar.gz"
         with tarfile.open(archive, "w:gz") as bundle:

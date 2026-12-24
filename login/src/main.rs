@@ -12,7 +12,7 @@ use tao::{
     window::WindowBuilder,
 };
 use url::Url;
-use wry::{NewWindowResponse, WebViewBuilder};
+use wry::{NewWindowResponse, ProxyConfig, ProxyEndpoint, WebViewBuilder};
 
 const LOGIN_URL: &str = "https://forums.e-hentai.org/index.php?act=Login&CODE=00";
 const POLL: Duration = Duration::from_millis(700);
@@ -49,6 +49,20 @@ fn navigation_allowed(target: &str) -> bool {
                 )
         }
         _ => false,
+    }
+}
+
+/// The application's proxy. macOS always uses the system's: wry's own support needs macOS 14.
+fn proxy(address: &str) -> Option<ProxyConfig> {
+    let url = Url::parse(address).ok()?;
+    let endpoint = ProxyEndpoint {
+        host: url.host_str()?.to_owned(),
+        port: url.port_or_known_default()?.to_string(),
+    };
+    match url.scheme() {
+        "http" => Some(ProxyConfig::Http(endpoint)),
+        "socks5" | "socks5h" => Some(ProxyConfig::Socks5(endpoint)),
+        _ => None,
     }
 }
 
@@ -92,15 +106,24 @@ fn session(cookies: &[wry::cookie::Cookie<'static>]) -> Option<String> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let event_loop = EventLoop::new();
     let window = WindowBuilder::new()
-        .with_title("RHenTai 登录 — 请勾选 Remember me")
+        .with_title(
+            std::env::var("RHENTAI_LOGIN_TITLE")
+                .unwrap_or_else(|_| "RHenTai 登录 — 请勾选 Remember me".into()),
+        )
         .with_inner_size(LogicalSize::new(960.0, 720.0))
         .build(&event_loop)?;
-    let builder = WebViewBuilder::new()
+    let mut builder = WebViewBuilder::new()
         .with_incognito(true)
         .with_navigation_handler(|url| navigation_allowed(&url))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_download_started_handler(|_, _| false)
         .with_url(LOGIN_URL);
+    if !cfg!(target_os = "macos")
+        && let Ok(address) = std::env::var("RHENTAI_LOGIN_PROXY")
+    {
+        // Opening the window without the chosen proxy would reveal the connection.
+        builder = builder.with_proxy_config(proxy(&address).ok_or("unusable proxy")?);
+    }
     #[cfg(not(target_os = "linux"))]
     let webview = builder.build(&window)?;
     #[cfg(target_os = "linux")]
@@ -141,6 +164,19 @@ mod tests {
             .domain(domain)
             .path("/")
             .build()
+    }
+
+    #[test]
+    fn the_proxy_of_the_application_is_understood() {
+        assert!(matches!(
+            proxy("socks5h://127.0.0.1:1080"),
+            Some(ProxyConfig::Socks5(at)) if at.host == "127.0.0.1" && at.port == "1080"
+        ));
+        assert!(matches!(
+            proxy("http://localhost:8080/"),
+            Some(ProxyConfig::Http(_))
+        ));
+        assert!(proxy("ftp://localhost:1").is_none());
     }
 
     #[test]

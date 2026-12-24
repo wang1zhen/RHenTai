@@ -1,5 +1,6 @@
 //! Decoding and scaling images into textures the interface can draw.
 use crate::failure::{Failure, Outcome};
+use crate::i18n::tr;
 use gpui_kit::RenderImage;
 use image::{
     AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, RgbaImage,
@@ -28,10 +29,10 @@ pub struct Picture {
 }
 
 pub fn decode(bytes: &[u8]) -> Outcome<Decoded> {
-    let bad = |_| Failure::new("图片已损坏或格式不受支持。");
+    let bad = |_| Failure::new(tr("图片已损坏或格式不受支持。"));
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
-        .map_err(|_| Failure::new("图片无法读取。"))?;
+        .map_err(|_| Failure::new(tr("图片无法读取。")))?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_DECODED);
     reader.limits(limits);

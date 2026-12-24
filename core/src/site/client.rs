@@ -12,12 +12,14 @@ use crate::site::policy::{
     SessionStatusSnapshot, SiteKind, StoredCookie,
 };
 use crate::{redact_sensitive, ErrorCode};
-use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, COOKIE, LOCATION, ORIGIN, REFERER};
+use reqwest::header::{
+    HeaderMap, HeaderValue, CONTENT_TYPE, COOKIE, LOCATION, ORIGIN, REFERER, USER_AGENT,
+};
 use reqwest::redirect::Policy as RedirectPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex as AsyncMutex;
 use url::Url;
@@ -27,9 +29,63 @@ pub const DEFAULT_MAX_API_BYTES: usize = 1024 * 1024; // 1 MiB
 pub const DEFAULT_MAX_REDIRECT_HOPS: usize = 5;
 pub const DEFAULT_MIN_HTML_INTERVAL: Duration = Duration::from_millis(150);
 pub const DEFAULT_READ_MAX_RETRIES: usize = 2;
+const MAX_TRANSLATION_BYTES: usize = 32 * 1024 * 1024;
+const RELEASES: &str = "https://github.com/wang1zhen/RHenTai/releases/";
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Release {
+    pub tag_name: String,
+    /// The page to download it from.
+    pub html_url: String,
+}
+
+/// How requests leave this computer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Proxy {
+    /// The operating system's setting on Windows and macOS, and `HTTPS_PROXY` and similar anywhere.
+    #[default]
+    System,
+    Direct,
+    /// `http://host:port` or `socks5://host:port`.
+    Custom(String),
+}
+
+/// Normalizes a proxy address. Host names are always resolved by the proxy, so a SOCKS address
+/// becomes `socks5h`.
+pub fn parse_proxy(text: &str) -> Result<Url, SiteError> {
+    let invalid = |message: &str| SiteError::new(ErrorCode::InvalidRequest, message);
+    let text = text.trim();
+    let text = if text.contains("://") {
+        text.to_owned()
+    } else {
+        format!("http://{text}")
+    };
+    let text = match text.strip_prefix("socks5://") {
+        Some(rest) => format!("socks5h://{rest}"),
+        None => text,
+    };
+    let url = Url::parse(&text).map_err(|_| invalid("Invalid proxy address"))?;
+    if !matches!(url.scheme(), "http" | "socks5h") {
+        return Err(invalid("Only http and socks5 proxies are supported"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(invalid("Proxy credentials are not supported"));
+    }
+    if url.host_str().is_none_or(str::is_empty)
+        || (url.scheme() == "socks5h" && url.port().is_none())
+        || !matches!(url.path(), "" | "/")
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid("A proxy address needs a host and a port"));
+    }
+    Ok(url)
+}
 
 #[derive(Debug, Clone)]
 pub struct SiteClientConfig {
+    pub proxy: Proxy,
     pub max_html_bytes: usize,
     pub max_api_bytes: usize,
     pub max_redirect_hops: usize,
@@ -45,6 +101,7 @@ pub struct SiteClientConfig {
 impl Default for SiteClientConfig {
     fn default() -> Self {
         Self {
+            proxy: Proxy::System,
             max_html_bytes: DEFAULT_MAX_HTML_BYTES,
             max_api_bytes: DEFAULT_MAX_API_BYTES,
             max_redirect_hops: DEFAULT_MAX_REDIRECT_HOPS,
@@ -142,8 +199,44 @@ impl RequestSessionContext {
     }
 }
 
+/// Which list of the site to read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListSource {
+    #[default]
+    Search,
+    /// A single page without search or paging.
+    Popular,
+    /// Galleries matching the account's watched tags.
+    Watched,
+    /// Rankings by period; these exist on E-Hentai only.
+    Top(TopPeriod),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TopPeriod {
+    Yesterday,
+    Month,
+    Year,
+    All,
+}
+
+impl TopPeriod {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Yesterday => "15",
+            Self::Month => "13",
+            Self::Year => "12",
+            Self::All => "11",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GalleryListRequest {
+    #[serde(default)]
+    pub source: ListSource,
     #[serde(default)]
     pub site: SiteKind,
     #[serde(default)]
@@ -263,7 +356,7 @@ struct HttpResponseData {
 }
 
 pub struct SiteClient {
-    http: reqwest::Client,
+    http: RwLock<reqwest::Client>,
     config: SiteClientConfig,
     session: Arc<Mutex<SessionState>>,
     rate_limiter: Arc<AsyncMutex<Option<Instant>>>,
@@ -291,21 +384,46 @@ impl SiteClient {
                 ));
             }
         }
-        let http = Self::configured_http_builder(&config)
-            .build()
-            .map_err(|e| {
-                SiteError::new(
-                    ErrorCode::InternalError,
-                    format!("Failed to initialize HTTP client: {}", e),
-                )
-            })?;
+        let http = Self::build_http(&config, &config.proxy)?;
 
         Ok(Self {
-            http,
+            http: RwLock::new(http),
             config,
             session: Arc::new(Mutex::new(SessionState::new())),
             rate_limiter: Arc::new(AsyncMutex::new(None)),
         })
+    }
+
+    fn build_http(config: &SiteClientConfig, proxy: &Proxy) -> Result<reqwest::Client, SiteError> {
+        let builder = Self::configured_http_builder(config);
+        let builder = match proxy {
+            Proxy::System => builder,
+            Proxy::Direct => builder.no_proxy(),
+            Proxy::Custom(address) => {
+                builder
+                    .no_proxy()
+                    .proxy(reqwest::Proxy::all(parse_proxy(address)?).map_err(|_| {
+                        SiteError::new(ErrorCode::InvalidRequest, "Invalid proxy address")
+                    })?)
+            }
+        };
+        builder.build().map_err(|e| {
+            SiteError::new(
+                ErrorCode::InternalError,
+                format!("Failed to initialize HTTP client: {}", e),
+            )
+        })
+    }
+
+    /// Applies to every later request; the session and requests in flight are unaffected.
+    pub fn set_proxy(&self, proxy: &Proxy) -> Result<(), SiteError> {
+        let http = Self::build_http(&self.config, proxy)?;
+        *self.http.write().unwrap() = http;
+        Ok(())
+    }
+
+    fn http(&self) -> reqwest::Client {
+        self.http.read().unwrap().clone()
     }
 
     fn configured_retry_policy() -> reqwest::retry::Builder {
@@ -529,7 +647,7 @@ impl SiteClient {
                 }
             }
             let resp = self
-                .http
+                .http()
                 .get(url.clone())
                 .headers(headers)
                 .send()
@@ -742,7 +860,7 @@ impl SiteClient {
                 ));
             }
             let response = self
-                .http
+                .http()
                 .get(url.clone())
                 .send()
                 .await
@@ -856,7 +974,7 @@ impl SiteClient {
             }
 
             let resp = self
-                .http
+                .http()
                 .get(current_url.clone())
                 .headers(headers)
                 .send()
@@ -1060,7 +1178,7 @@ impl SiteClient {
             }
         }
 
-        let mut req_builder = self.http.post(url.clone()).headers(headers);
+        let mut req_builder = self.http().post(url.clone()).headers(headers);
         req_builder = match body_kind {
             WriteBody::Form(pairs) => req_builder.form(pairs),
             WriteBody::Json(val) => req_builder.json(val),
@@ -1188,9 +1306,30 @@ impl SiteClient {
         req: GalleryListRequest,
     ) -> Result<GalleryListPage, SiteError> {
         let mut req_ctx = self.capture_request_session_context();
-        let mut url = self.base_url_for(req.site);
-        url.set_path("/");
-        {
+        let site = match req.source {
+            ListSource::Top(_) => SiteKind::Eh,
+            _ => req.site,
+        };
+        if req.source == ListSource::Watched && !req_ctx.authenticated {
+            return Err(SiteError::new(
+                ErrorCode::AuthRequired,
+                "Watched galleries need an account",
+            ));
+        }
+        let mut url = self.base_url_for(site);
+        url.set_path(match req.source {
+            ListSource::Search => "/",
+            ListSource::Popular => "/popular",
+            ListSource::Watched => "/watched",
+            ListSource::Top(_) => "/toplist.php",
+        });
+        if let ListSource::Top(period) = req.source {
+            let mut qp = url.query_pairs_mut();
+            qp.append_pair("tl", period.id());
+            if let Some(page) = req.next.or(req.prev).filter(|page| page != "0") {
+                qp.append_pair("p", &page);
+            }
+        } else if req.source != ListSource::Popular {
             let mut qp = url.query_pairs_mut();
             if let Some(q) = req
                 .query
@@ -1226,6 +1365,104 @@ impl SiteClient {
             .await?;
 
         parse_gallery_list_html(&resp.body, resp.status, resp.content_type.as_deref())
+    }
+
+    /// The newest published release of this application, if there is one.
+    pub async fn latest_release(&self) -> Result<Option<Release>, SiteError> {
+        let url = self.github_url("https://api.github.com/repos/wang1zhen/RHenTai/releases/latest");
+        let (status, bytes) = self.fetch_github(url, DEFAULT_MAX_API_BYTES).await?;
+        if status == 404 {
+            return Ok(None);
+        }
+        let release: Release = serde_json::from_slice(&bytes)
+            .map_err(|_| SiteError::new(ErrorCode::ParseError, "Unexpected release data"))?;
+        if !release.html_url.starts_with(RELEASES) {
+            return Err(SiteError::new(
+                ErrorCode::ForbiddenUrl,
+                "The release points somewhere else",
+            ));
+        }
+        Ok(Some(release))
+    }
+
+    /// The EhTagTranslation database as JSON. Its license forbids shipping it with the application.
+    pub async fn tag_translations(&self) -> Result<Vec<u8>, SiteError> {
+        let url = self.github_url(
+            "https://github.com/EhTagTranslation/Database/releases/latest/download/db.text.json",
+        );
+        let (status, bytes) = self.fetch_github(url, MAX_TRANSLATION_BYTES).await?;
+        if status != 200 {
+            return Err(SiteError::new(
+                ErrorCode::NetworkError,
+                "Tag translations are not available",
+            ));
+        }
+        Ok(bytes)
+    }
+
+    fn github_url(&self, address: &str) -> Url {
+        let url = Url::parse(address).expect("valid static address");
+        #[cfg(feature = "test-http-origin")]
+        if let Some(origin) = &self.config.test_origin {
+            let mut local = origin.clone();
+            local.set_path(url.path());
+            return local;
+        }
+        url
+    }
+
+    /// Requests to GitHub carry no cookies and nothing about the user or the account.
+    async fn fetch_github(
+        &self,
+        mut url: Url,
+        max_bytes: usize,
+    ) -> Result<(u16, Vec<u8>), SiteError> {
+        for _ in 0..=self.config.max_redirect_hops {
+            self.validate_url(&url, RequestPurpose::GitHub)?;
+            let response = self
+                .http()
+                .get(url.clone())
+                .header(USER_AGENT, concat!("RHenTai/", env!("CARGO_PKG_VERSION")))
+                .timeout(Duration::from_secs(180))
+                .send()
+                .await
+                .map_err(|error| map_reqwest_error(error, false))?;
+            let status = response.status();
+            if status.is_redirection() {
+                url = response
+                    .headers()
+                    .get(LOCATION)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|location| url.join(location).ok())
+                    .ok_or_else(|| {
+                        SiteError::new(ErrorCode::ForbiddenRedirect, "Invalid redirect")
+                    })?;
+                continue;
+            }
+            if status.as_u16() == 404 {
+                return Ok((404, Vec::new()));
+            }
+            if matches!(status.as_u16(), 403 | 429) {
+                return Err(SiteError::new(
+                    ErrorCode::RateLimited,
+                    "GitHub limits anonymous requests",
+                ));
+            }
+            if !status.is_success() {
+                return Err(SiteError::new(
+                    ErrorCode::NetworkError,
+                    "GitHub request failed",
+                ));
+            }
+            return Ok((
+                status.as_u16(),
+                read_bounded_bytes(response, max_bytes, false).await?,
+            ));
+        }
+        Err(SiteError::new(
+            ErrorCode::ForbiddenRedirect,
+            "Too many redirects",
+        ))
     }
 
     /// Fetches a gallery detail page (`/g/{gid}/{token}/?p={thumb_page}&hc=1`),

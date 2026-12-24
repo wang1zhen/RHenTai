@@ -6,17 +6,21 @@ const MAX_BYTES: u64 = 256 * 1024;
 
 /// Reads a small regular file; `None` when it does not exist.
 pub fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    read_up_to(path, MAX_BYTES)
+}
+
+pub fn read_up_to(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
     let info = match std::fs::symlink_metadata(path) {
         Ok(info) => info,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    if !info.is_file() || info.len() > MAX_BYTES {
-        return Err(io::Error::other("not a small regular file"));
+    if !info.is_file() || info.len() > limit {
+        return Err(io::Error::other("not a regular file of acceptable size"));
     }
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
-        .take(MAX_BYTES)
+        .take(limit)
         .read_to_end(&mut bytes)?;
     Ok(Some(bytes))
 }

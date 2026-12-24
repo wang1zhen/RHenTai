@@ -1,6 +1,7 @@
 //! Shared cache for covers and thumbnails.
 use crate::backend::{Backend, ImageSource};
 use crate::failure::{Failure, Outcome};
+use crate::i18n::tr;
 use crate::picture::Picture;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{button::*, spinner::Spinner, *};
@@ -38,7 +39,7 @@ async fn load(
             let bytes = backend.image(source).await?;
             tokio::task::spawn_blocking(move || Picture::from_bytes(&bytes, bounds))
                 .await
-                .map_err(|_| Failure::new("图片解码失败。"))?
+                .map_err(|_| Failure::new(tr("图片解码失败。")))?
         })
         .await
 }
@@ -162,7 +163,7 @@ fn retry(images: &Entity<Images>, source: ImageSource) -> impl IntoElement + use
     Button::new("retry-image")
         .ghost()
         .icon(IconName::RefreshCw)
-        .accessibility_label("重新加载图片")
+        .accessibility_label(tr("重新加载图片"))
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             images.update(cx, |images, cx| images.retry(&source, cx));

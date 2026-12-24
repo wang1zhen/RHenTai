@@ -7,7 +7,9 @@ use super::{
 };
 use crate::backend::{Backend, ImageSource};
 use crate::failure::{Failure, Outcome};
+use crate::i18n::{tr, trf};
 use crate::pages::Book;
+use crate::translation::tag_query;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     button::*,
@@ -19,9 +21,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rhentai_core::library::shelf::{Visit, flat_tags};
 use rhentai_core::site::{
     CommentPostRequest, FavoritesRemoveRequest, FavoritesSetRequest, GalleryDetail,
-    GalleryDetailRequest, RatingSubmitRequest, SiteKind,
+    GalleryDetailRequest, GalleryVersion, RatingSubmitRequest, SiteKind,
 };
 use std::future::Future;
 use std::sync::Arc;
@@ -29,6 +32,7 @@ use std::sync::Arc;
 pub enum Event {
     Back,
     Search(String),
+    Open(GalleryVersion),
     Read(Book, Option<u32>),
 }
 
@@ -54,14 +58,6 @@ pub struct DetailView {
 
 impl EventEmitter<Event> for DetailView {}
 
-/// Search text for exactly this tag.
-fn tag_query(namespace: &str, tag: &str) -> String {
-    match namespace {
-        "" | "misc" | "temp" => format!("\"{tag}$\""),
-        _ => format!("{namespace}:\"{tag}$\""),
-    }
-}
-
 impl DetailView {
     pub fn new(
         app: Entity<AppState>,
@@ -79,8 +75,8 @@ impl DetailView {
         let stars = SearchableVec::new(stars.collect::<Vec<_>>());
         let folder = cx.new(|cx| SelectState::new(folders, Some(IndexPath::default()), window, cx));
         let rating = cx.new(|cx| SelectState::new(stars, Some(IndexPath::new(2)), window, cx));
-        let note = cx.new(|cx| InputState::new(window, cx).placeholder("可留空"));
-        let comment = cx.new(|cx| TextareaState::new(window, cx).placeholder("至少 10 个字符"));
+        let note = cx.new(|cx| InputState::new(window, cx).placeholder(tr("可留空")));
+        let comment = cx.new(|cx| TextareaState::new(window, cx).placeholder(tr("至少 10 个字符")));
         let images = app.read(cx).images.clone();
         let mut this = Self {
             _subscriptions: vec![cx.observe(&images, |_, _, cx| cx.notify())],
@@ -126,6 +122,7 @@ impl DetailView {
                 match result {
                     Ok(detail) => {
                         if this.detail.is_none() {
+                            this.remember(&detail, cx);
                             this.adopt(&detail, window, cx);
                         }
                         this.detail = Some(detail);
@@ -136,6 +133,29 @@ impl DetailView {
             });
         }));
         cx.notify();
+    }
+
+    /// Adds the gallery to the history and brings the tags of a downloaded copy up to date.
+    fn remember(&self, detail: &GalleryDetail, cx: &mut Context<Self>) {
+        let app = self.app.read(cx);
+        let visit = app.settings.record_history.then(|| Visit {
+            site: self.site,
+            gid: self.gid,
+            token: self.token.clone(),
+            title: detail.title.clone(),
+            category: detail.category.clone(),
+            thumb_url: detail.cover_url.clone(),
+            page_count: detail.page_count,
+        });
+        let (site, gid, token) = (self.site, self.gid, self.token.clone());
+        let tags = flat_tags(&detail.tags);
+        // Neither is worth an error message here; a broken library reports itself elsewhere.
+        drop(app.backend.library(move |service| {
+            if let Some(visit) = visit {
+                service.store().record_visit(&visit)?;
+            }
+            service.store().refresh_site_tags(site, gid, &token, &tags)
+        }));
     }
 
     /// Starts the form controls from what the site already has.
@@ -203,15 +223,15 @@ impl DetailView {
         confirm(
             window,
             cx,
-            "保存站点收藏",
-            "将写入站点收藏，替换原有的分类和备注。备注留空会清除原备注。",
-            "确认保存",
+            tr("保存站点收藏"),
+            tr("将写入站点收藏，替换原有的分类和备注。备注留空会清除原备注。"),
+            tr("确认保存"),
             false,
             move |window, cx| {
                 let request = request.clone();
                 view.update(cx, |this, cx| {
                     this.write(
-                        "站点收藏已保存。",
+                        tr("站点收藏已保存。"),
                         |b| async move { Ok(b.client().set_favorite(request).await?) },
                         move |this, _, _, _| {
                             if let Some(detail) = &mut this.detail {
@@ -236,15 +256,15 @@ impl DetailView {
         confirm(
             window,
             cx,
-            "移除站点收藏",
-            "将从站点收藏中移除这个画廊，不影响本地文件。",
-            "确认移除",
+            tr("移除站点收藏"),
+            tr("将从站点收藏中移除这个画廊，不影响本地文件。"),
+            tr("确认移除"),
             true,
             move |window, cx| {
                 let request = request.clone();
                 view.update(cx, |this, cx| {
                     this.write(
-                        "已从站点收藏移除。",
+                        tr("已从站点收藏移除。"),
                         |b| async move { Ok(b.client().remove_favorite(request).await?) },
                         |this, _, _, _| {
                             if let Some(detail) = &mut this.detail {
@@ -274,15 +294,15 @@ impl DetailView {
         confirm(
             window,
             cx,
-            "提交评分",
-            format!("将向 {} 提交 {} 评分。", site_label(self.site), stars(half)),
-            "确认提交",
+            tr("提交评分"),
+            trf!("将向 {} 提交 {} 评分。", site_label(self.site), stars(half)),
+            tr("确认提交"),
             false,
             move |window, cx| {
                 let request = request.clone();
                 view.update(cx, |this, cx| {
                     this.write(
-                        "评分已提交。",
+                        tr("评分已提交。"),
                         |b| async move { Ok(b.client().submit_gallery_rating(request).await?) },
                         |this, result, _, _| {
                             if let Some(detail) = &mut this.detail {
@@ -302,7 +322,7 @@ impl DetailView {
     fn post_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.comment.read(cx).value().trim().to_owned();
         if text.chars().count() < 10 {
-            self.failure = Some(Failure::new("评论至少需要 10 个字符。"));
+            self.failure = Some(Failure::new(tr("评论至少需要 10 个字符。")));
             cx.notify();
             return;
         }
@@ -316,15 +336,15 @@ impl DetailView {
         confirm(
             window,
             cx,
-            "发布评论",
-            "评论会公开发布到站点，发布后不能直接删除，并可能追加到你的上一条评论。",
-            "确认发布",
+            tr("发布评论"),
+            tr("评论会公开发布到站点，发布后不能直接删除，并可能追加到你的上一条评论。"),
+            tr("确认发布"),
             false,
             move |window, cx| {
                 let request = request.clone();
                 view.update(cx, |this, cx| {
                     this.write(
-                        "评论已发布。",
+                        tr("评论已发布。"),
                         |b| async move { Ok(b.client().post_gallery_comment(request).await?) },
                         |this, comments, window, cx| {
                             if let Some(detail) = &mut this.detail {
@@ -344,7 +364,7 @@ impl DetailView {
     fn download(&mut self, window: &Window, cx: &mut Context<Self>) {
         let (site, gid, token) = (self.site, self.gid, self.token.clone());
         self.write(
-            "已加入下载队列，可在「下载队列」查看进度。",
+            tr("已加入下载队列，可在「下载队列」查看进度。"),
             move |backend| async move {
                 backend
                     .library(move |service| service.enqueue(site, gid, &token))
@@ -362,29 +382,56 @@ impl DetailView {
         }
     }
 
+    fn newer(
+        &self,
+        detail: &GalleryDetail,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let version = detail.newer_versions.last()?.clone();
+        Some(
+            card(cx)
+                .child(tr("这个画廊有更新的版本。"))
+                .child(muted(version.title.clone(), cx))
+                .child(
+                    h_flex().child(
+                        Button::new("open-newer")
+                            .label(tr("打开新版本"))
+                            .disabled(self.writing)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(Event::Open(version.clone()))
+                            })),
+                    ),
+                ),
+        )
+    }
+
     fn summary(&self, detail: &GalleryDetail, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let images = self.app.read(cx).images.clone();
         let mut facts = vec![
             site_label(self.site).to_owned(),
             detail.category.clone(),
-            format!("{} 页", detail.page_count),
+            trf!("{} 页", detail.page_count),
         ];
         facts.extend(detail.language.clone());
         facts.extend(detail.file_size.clone());
         facts.push(detail.posted_at.clone());
         facts.retain(|fact| !fact.is_empty());
-        let mut opinion = format!("★ {:.2}（{} 人）", detail.rating_avg, detail.rating_count);
+        let mut opinion = trf!(
+            "★ {}（{} 人）",
+            format!("{:.2}", detail.rating_avg),
+            detail.rating_count
+        );
         if let Some(mine) = detail.rating_user {
-            opinion.push_str(&format!(" · 我的评分 {mine}"));
+            opinion.push_str(&trf!(" · 我的评分 {}", mine));
         }
-        opinion.push_str(&format!(" · {} 次收藏", detail.favorite_count));
+        opinion.push_str(&trf!(" · {} 次收藏", detail.favorite_count));
         h_flex()
             .items_start()
             .gap_4()
             .child(cover(
                 &images,
                 ImageSource::Site(detail.cover_url.clone()),
-                "封面",
+                tr("封面"),
                 px(220.),
                 px(310.),
                 cx,
@@ -400,7 +447,7 @@ impl DetailView {
                     .child(muted(opinion, cx))
                     .children(detail.uploader.clone().map(|uploader| {
                         let query = format!("uploader:\"{uploader}\"");
-                        h_flex().gap_1().child(muted("上传者", cx)).child(
+                        h_flex().gap_1().child(muted(tr("上传者"), cx)).child(
                             Button::new("uploader")
                                 .small()
                                 .link()
@@ -418,13 +465,13 @@ impl DetailView {
                                 Button::new("read")
                                     .primary()
                                     .icon(IconName::BookOpen)
-                                    .label("开始阅读")
+                                    .label(tr("开始阅读"))
                                     .on_click(cx.listener(|this, _, _, cx| this.read(None, cx))),
                             )
                             .child(
                                 Button::new("download")
                                     .icon(IconName::Download)
-                                    .label("下载到本地")
+                                    .label(tr("下载到本地"))
                                     .disabled(self.writing)
                                     .on_click(
                                         cx.listener(|this, _, window, cx| {
@@ -441,9 +488,13 @@ impl DetailView {
                             .child(h_flex().flex_1().min_w_0().flex_wrap().gap_1().children(
                                 tags.iter().map(|tag| {
                                     let query = tag_query(namespace, tag);
+                                    let name = self.app.read(cx).tag_name(namespace, tag);
                                     Button::new(SharedString::from(format!("{namespace}:{tag}")))
                                         .small()
-                                        .label(tag.clone())
+                                        .map(|button| match name {
+                                            Some(name) => button.label(name).tooltip(tag.clone()),
+                                            None => button.label(tag.clone()),
+                                        })
                                         .disabled(self.writing)
                                         .on_click(cx.listener(move |_, _, _, cx| {
                                             cx.emit(Event::Search(query.clone()))
@@ -456,14 +507,14 @@ impl DetailView {
 
     fn account(&self, detail: &GalleryDetail, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         if !self.app.read(cx).session.status.authenticated {
-            return card(cx).child(muted("登录后可以收藏、评分和评论。", cx));
+            return card(cx).child(muted(tr("登录后可以收藏、评分和评论。"), cx));
         }
         let current = match detail.favorite_slot {
-            Some(slot) => format!(
+            Some(slot) => trf!(
                 "当前已收藏：{}",
                 folder_name(&self.app.read(cx).favorite_names, slot)
             ),
-            None => "当前未收藏".into(),
+            None => tr("当前未收藏").into(),
         };
         card(cx)
             .child(muted(current, cx))
@@ -474,16 +525,16 @@ impl DetailView {
                     .child(
                         div()
                             .w(px(180.))
-                            .child(Select::new(&self.folder).accessibility_label("收藏分类")),
+                            .child(Select::new(&self.folder).accessibility_label(tr("收藏分类"))),
                     )
                     .child(
                         div()
                             .w(px(260.))
-                            .child(Input::new(&self.note).aria_label("收藏备注")),
+                            .child(Input::new(&self.note).aria_label(tr("收藏备注"))),
                     )
                     .child(
                         Button::new("save-favorite")
-                            .label("保存站点收藏")
+                            .label(tr("保存站点收藏"))
                             .disabled(self.writing)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.save_favorite(window, cx)),
@@ -492,7 +543,7 @@ impl DetailView {
                     .when(detail.favorite_slot.is_some(), |this| {
                         this.child(
                             Button::new("remove-favorite")
-                                .label("移除站点收藏")
+                                .label(tr("移除站点收藏"))
                                 .disabled(self.writing)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.remove_favorite(window, cx)
@@ -506,11 +557,11 @@ impl DetailView {
                     .child(
                         div()
                             .w(px(180.))
-                            .child(Select::new(&self.rating).accessibility_label("我的评分")),
+                            .child(Select::new(&self.rating).accessibility_label(tr("我的评分"))),
                     )
                     .child(
                         Button::new("submit-rating")
-                            .label("提交评分")
+                            .label(tr("提交评分"))
                             .disabled(self.writing)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.submit_rating(window, cx)),
@@ -542,10 +593,10 @@ impl DetailView {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(heading("预览"))
-                    .child(step("前一组预览", page.checked_sub(1), cx))
+                    .child(heading(tr("预览")))
+                    .child(step(tr("前一组预览"), page.checked_sub(1), cx))
                     .child(step(
-                        "后一组预览",
+                        tr("后一组预览"),
                         Some(page + 1).filter(|next| *next < pages),
                         cx,
                     ))
@@ -557,7 +608,7 @@ impl DetailView {
                     v_flex()
                         .id(("thumb", number as u64))
                         .role(Role::Button)
-                        .aria_label(format!("从第 {number} 页开始阅读"))
+                        .aria_label(trf!("从第 {} 页开始阅读", number))
                         .tab_index(0)
                         .items_center()
                         .cursor_pointer()
@@ -574,14 +625,14 @@ impl DetailView {
         let signed_in = self.app.read(cx).session.status.authenticated;
         v_flex()
             .gap_2()
-            .child(heading("评论"))
+            .child(heading(tr("评论")))
             .when(detail.comments.is_empty(), |this| {
-                this.child(muted("还没有评论。", cx))
+                this.child(muted(tr("还没有评论。"), cx))
             })
             .children(detail.comments.iter().map(|comment| {
                 let mut head = format!("{} · {}", comment.author, comment.posted_at);
                 if comment.is_uploader {
-                    head.push_str(" · 上传者");
+                    head.push_str(tr(" · 上传者"));
                 }
                 if let Some(score) = &comment.score {
                     head.push_str(&format!(" · {score}"));
@@ -599,13 +650,13 @@ impl DetailView {
                     div().h(px(96.)).child(
                         Textarea::new(&self.comment)
                             .h(relative(1.))
-                            .aria_label("发表评论"),
+                            .aria_label(tr("发表评论")),
                     ),
                 )
                 .child(
                     h_flex().child(
                         Button::new("post-comment")
-                            .label("发布评论")
+                            .label(tr("发布评论"))
                             .disabled(self.writing)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.post_comment(window, cx)),
@@ -617,7 +668,7 @@ impl DetailView {
 }
 
 fn stars(half: u8) -> String {
-    format!("{} 星", f32::from(half) / 2.)
+    trf!("{} 星", f32::from(half) / 2.)
 }
 
 impl Render for DetailView {
@@ -625,6 +676,7 @@ impl Render for DetailView {
         let body = self.detail.as_ref().map(|detail| {
             v_flex()
                 .gap_5()
+                .children(self.newer(detail, cx))
                 .child(self.summary(detail, cx))
                 .child(self.account(detail, cx))
                 .child(self.thumbnails(detail, cx))
@@ -645,7 +697,7 @@ impl Render for DetailView {
                                 Button::new("back")
                                     .ghost()
                                     .icon(IconName::ArrowLeft)
-                                    .label("返回列表")
+                                    .label(tr("返回列表"))
                                     .disabled(self.writing)
                                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Back))),
                             )
@@ -653,7 +705,7 @@ impl Render for DetailView {
                                 Button::new("reload")
                                     .ghost()
                                     .icon(IconName::RefreshCw)
-                                    .label("刷新")
+                                    .label(tr("刷新"))
                                     .disabled(self.loading.is_some())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         let page = this
@@ -663,8 +715,10 @@ impl Render for DetailView {
                                         this.load(page, window, cx)
                                     })),
                             )
-                            .when(self.loading.is_some(), |this| this.child(busy("正在读取…")))
-                            .when(self.writing, |this| this.child(busy("正在提交…"))),
+                            .when(self.loading.is_some(), |this| {
+                                this.child(busy(tr("正在读取…")))
+                            })
+                            .when(self.writing, |this| this.child(busy(tr("正在提交…")))),
                     )
                     .children(
                         self.failure
@@ -691,12 +745,10 @@ impl Render for DetailView {
 
 #[cfg(test)]
 mod tests {
-    use super::{stars, tag_query};
+    use super::stars;
 
     #[test]
-    fn tag_searches_are_exact() {
-        assert_eq!(tag_query("female", "big hat"), "female:\"big hat$\"");
-        assert_eq!(tag_query("misc", "full color"), "\"full color$\"");
+    fn ratings_are_shown_in_stars() {
         assert_eq!(stars(9), "4.5 星");
         assert_eq!(stars(10), "5 星");
     }

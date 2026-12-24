@@ -2,11 +2,21 @@
 
 A desktop reader for E-Hentai / ExHentai galleries with an offline library. Everything is Rust; the interface uses [GPUI](https://gpui.rs) through GPUI Kit.
 
-- Browse and search EH/EX, filter by category, read details, tags and comments.
+- Browse and search EH/EX, popular galleries, rankings and watched tags; read details, tags and comments.
+- Tag names in Chinese and tag suggestions for Chinese words, from the EhTagTranslation data you can download in the settings.
 - Site favorites, ratings and comments. Every write asks first and is never repeated automatically.
-- Single/double-page reader, left-to-right or right-to-left, with remembered position.
+- Reader with single pages, double pages or continuous scrolling, left-to-right or right-to-left, with remembered position and a history to continue from.
 - Resumable, verified downloads into a local library that works without a network or account.
-- Local tags, independent of the site's tags.
+- Library sorted and filtered by artist, reading status and your own tags; search for newer uploads of your books; export as CBZ.
+- HTTP and SOCKS5 proxies. Interface in Chinese and English.
+
+## Install
+
+Download the package for your system from the [releases](https://github.com/wang1zhen/RHenTai/releases). The packages are unsigned, so Windows and macOS warn before the first start.
+
+- **Linux** (x86-64, glibc 2.35 or newer): unpack anywhere and run `bin/rhentai`. It needs WebKitGTK 4.1 for the sign-in window and a Vulkan driver. On Arch Linux, `makepkg -si` in `packaging/aur/` builds and installs a package.
+- **Windows**: unpack and run `rhentai.exe`.
+- **macOS**: unpack and move `RHenTai.app` to Applications.
 
 ## Run from source
 
@@ -29,7 +39,7 @@ scripts/package.py --smoke    # package into release/next/ and start the result 
 
 The interface test drives the real application through its accessibility tree against a local HTTPS imitation of the site. It never contacts EH/EX and never touches your profile or keyring. Its `e2e` feature cannot be compiled into a release build.
 
-`package.py` builds for the machine it runs on: a `tar.gz` with a `bin`/`share` layout on Linux, a portable `zip` on Windows, and a zipped `.app` on macOS. Each package contains the license texts of all linked crates; a matching source archive is written beside it. Packages are unsigned. Linux packages need the build machine's glibc version or newer.
+`package.py` builds for the machine it runs on: a `tar.gz` with a `bin`/`share` layout on Linux, a portable `zip` on Windows, and a zipped `.app` on macOS. Each package contains the license texts of all linked crates; a matching source archive is written beside it. Packages are unsigned. Linux packages need the build machine's glibc version or newer. Pushing a tag `v<version>` lets CI build all packages and publish them as a release.
 
 ## Layout
 
@@ -44,9 +54,9 @@ The interface test drives the real application through its accessibility tree ag
 
 **Session.** The sign-in window keeps cookies in memory and hands only the known session cookies to the application through a pipe. The application stores them encrypted (XChaCha20-Poly1305) with a key in the system keyring. Without a keyring the session lasts until the application closes, and the settings page says so. Cookies are never written unencrypted. Pasting cookies is a fallback when the sign-in window cannot open.
 
-**Network limits.** Requests only go to known site and image hosts over HTTPS, and image requests carry no account cookies. ExHentai renews its credentials through one fixed address, `https://forums.e-hentai.org/remoteapi.php`; only a page request to EX may be redirected there, and only once.
+**Network limits.** Requests only go to known site and image hosts over HTTPS, and image requests carry no account cookies. A chosen proxy is used for everything the application requests; the sign-in window uses it too, except on macOS, where it follows the system. GitHub is contacted only for tag translations and update checks, when you ask or after you turn on the check at start; those requests contain nothing about you. ExHentai renews its credentials through one fixed address, `https://forums.e-hentai.org/remoteapi.php`; only a page request to EX may be redirected there, and only once.
 
-**Library.** Pages are verified and written atomically. Downloads interrupted by a restart or account change stay paused until you continue them. A directory that holds other files is refused, and unknown gallery directories are left alone. Switching libraries never moves or deletes files. After a database error downloads stop until restart. AVIF is not supported.
+**Library.** Pages are verified and written atomically. Downloads interrupted by a restart or account change stay paused until you continue them. Only one RHenTai can open a library at a time. The first start of version 1.0 upgrades the library's database and keeps the old one beside it as `rhentai.sqlite3.v1.bak`; earlier versions cannot open an upgraded library. A directory that holds other files is refused, and unknown gallery directories are left alone. Switching libraries never moves or deletes files. After a database error downloads stop until restart. AVIF is not supported.
 
 **Data location.** `~/.config/rhentai` on Linux, `%APPDATA%\rhentai` on Windows, `~/Library/Application Support/rhentai` on macOS. This is the same place the earlier Electron version used, so its library is found automatically; signing in again is required.
 

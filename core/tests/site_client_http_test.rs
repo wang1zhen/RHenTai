@@ -771,6 +771,7 @@ async fn site_client_executes_real_http_requests_binds_apikey_and_enforces_write
     let (origin, server_state, server_handle) = spawn_mock_site_server().await;
 
     let config = SiteClientConfig {
+        proxy: Default::default(),
         max_html_bytes: 16 * 1024, // 16 KiB to test response cap
         max_api_bytes: 8 * 1024,
         max_redirect_hops: 3,
@@ -811,6 +812,7 @@ async fn site_client_executes_real_http_requests_binds_apikey_and_enforces_write
     // 2. Gallery list with bounded retry on transient 503
     let list_page = client
         .fetch_gallery_list(GalleryListRequest {
+            source: Default::default(),
             site: SiteKind::Eh,
             query: Some("flaky".to_string()),
             page: None,
@@ -830,6 +832,7 @@ async fn site_client_executes_real_http_requests_binds_apikey_and_enforces_write
     // 3. Reject unsafe redirect to non-allowlisted domain
     let redir_err = client
         .fetch_gallery_list(GalleryListRequest {
+            source: Default::default(),
             site: SiteKind::Eh,
             query: Some("redirect_evil".to_string()),
             page: None,
@@ -844,6 +847,7 @@ async fn site_client_executes_real_http_requests_binds_apikey_and_enforces_write
     // 4. Reject oversized response body
     let size_err = client
         .fetch_gallery_list(GalleryListRequest {
+            source: Default::default(),
             site: SiteKind::Eh,
             query: Some("oversized".to_string()),
             page: None,
@@ -1081,6 +1085,7 @@ async fn rating_context_is_scoped_to_site_and_cleared_on_session_switch_clear_or
     let (origin, server_state, server_handle) = spawn_mock_site_server().await;
 
     let config = SiteClientConfig {
+        proxy: Default::default(),
         max_html_bytes: 64 * 1024,
         max_api_bytes: 16 * 1024,
         max_redirect_hops: 3,
@@ -1274,6 +1279,7 @@ async fn rating_context_is_scoped_to_site_and_cleared_on_session_switch_clear_or
     // Trigger response with Set-Cookie expiring ipb_pass_hash
     client
         .fetch_gallery_list(GalleryListRequest {
+            source: Default::default(),
             site: SiteKind::Eh,
             query: Some("expire_pass_hash".to_string()),
             page: None,
@@ -1308,6 +1314,7 @@ async fn write_uncertainty_preserved_on_partial_body_timeout_disconnect_and_redi
     let (origin, server_state, server_handle) = spawn_mock_site_server().await;
 
     let config = SiteClientConfig {
+        proxy: Default::default(),
         max_html_bytes: 64 * 1024,
         max_api_bytes: 16 * 1024,
         max_redirect_hops: 3,
@@ -1453,6 +1460,7 @@ async fn favorites_and_comments_reject_unconfirmed_or_307_308_responses_over_htt
     let (origin, server_state, server_handle) = spawn_mock_site_server().await;
 
     let config = SiteClientConfig {
+        proxy: Default::default(),
         max_html_bytes: 64 * 1024,
         max_api_bytes: 16 * 1024,
         max_redirect_hops: 3,
@@ -1940,6 +1948,7 @@ async fn async_session_generation_races_do_not_pollute_cookie_jar_or_rating_cont
     let (origin, server_state, server_handle) = spawn_mock_site_server().await;
 
     let config = SiteClientConfig {
+        proxy: Default::default(),
         max_html_bytes: 64 * 1024,
         max_api_bytes: 16 * 1024,
         max_redirect_hops: 3,
@@ -2253,6 +2262,7 @@ async fn set_cookie_mutation_is_reported_once_for_saving() {
     let (origin, _server_state, server_handle) = spawn_mock_site_server().await;
 
     let config = SiteClientConfig {
+        proxy: Default::default(),
         max_html_bytes: 64 * 1024,
         max_api_bytes: 16 * 1024,
         max_redirect_hops: 3,
@@ -2275,6 +2285,7 @@ async fn set_cookie_mutation_is_reported_once_for_saving() {
     assert!(client.take_pending_cookie_sync_event().is_none());
     let _ = client
         .fetch_gallery_list(GalleryListRequest {
+            source: Default::default(),
             site: SiteKind::Eh,
             query: Some("expire_pass_hash".into()),
             page: None,
@@ -2304,6 +2315,7 @@ async fn ex_sign_on_round_trip_restores_expired_ex_cookies_and_reloads_the_reque
     })
     .unwrap();
     let list = |query: &str| GalleryListRequest {
+        source: Default::default(),
         site: SiteKind::Ex,
         query: Some(query.to_string()),
         page: None,

@@ -1,4 +1,5 @@
-use rhentai_core::site::SiteKind;
+use crate::i18n::Language;
+use rhentai_core::site::{Proxy, SiteKind};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,11 +24,19 @@ pub enum Fit {
 pub struct Settings {
     pub appearance: Appearance,
     pub site: SiteKind,
+    /// All pages in one scrolling column; takes precedence over `double_page`.
+    pub continuous: bool,
     pub double_page: bool,
     /// In double-page mode, show the cover by itself so later spreads match the printed book.
     pub cover_alone: bool,
     pub right_to_left: bool,
     pub fit: Fit,
+    pub proxy: Proxy,
+    pub language: Language,
+    pub record_history: bool,
+    pub translate_tags: bool,
+    /// Asks GitHub for a newer version at every start.
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -35,10 +44,16 @@ impl Default for Settings {
         Self {
             appearance: Appearance::System,
             site: SiteKind::Eh,
+            continuous: false,
             double_page: false,
             cover_alone: true,
             right_to_left: false,
             fit: Fit::Height,
+            proxy: Proxy::System,
+            language: Language::System,
+            record_history: true,
+            translate_tags: true,
+            check_updates: false,
         }
     }
 }

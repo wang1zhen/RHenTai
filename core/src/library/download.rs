@@ -417,6 +417,7 @@ impl LibraryService {
                 .await
                 .map_err(|_| invalid("Download worker did not stop cleanly"))?;
         }
+        self.shared.store.release();
         Ok(())
     }
     fn check_open(&self) -> Result<()> {

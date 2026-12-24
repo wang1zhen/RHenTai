@@ -1,5 +1,6 @@
 use super::{AppState, busy, card, confirm, failure_box, heading, muted, site_label, warning_box};
 use crate::failure::Failure;
+use crate::i18n::{tr, trf};
 use gpui_kit::component::{button::*, progress::Progress, scroll::ScrollableElement, *};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -18,17 +19,17 @@ pub struct DownloadsView {
 
 fn state_label(state: &str) -> &'static str {
     match state {
-        "queued" => "排队中",
-        "scanning" => "正在读取页列表",
-        "downloading" => "下载中",
-        "paused" => "已暂停",
-        "failed" => "失败",
-        "finalizing" => "正在入库",
-        "pausing" => "正在暂停",
-        "canceling" => "正在取消",
-        "blocked" => "取消受阻，可重试",
-        "stopping" => "正在停止",
-        _ => "未知状态",
+        "queued" => tr("排队中"),
+        "scanning" => tr("正在读取页列表"),
+        "downloading" => tr("下载中"),
+        "paused" => tr("已暂停"),
+        "failed" => tr("失败"),
+        "finalizing" => tr("正在入库"),
+        "pausing" => tr("正在暂停"),
+        "canceling" => tr("正在取消"),
+        "blocked" => tr("取消受阻，可重试"),
+        "stopping" => tr("正在停止"),
+        _ => tr("未知状态"),
     }
 }
 
@@ -38,7 +39,7 @@ pub fn reason(text: &str) -> String {
         .strip_prefix("Page ")
         .and_then(|rest| rest.split_once(": "))
     {
-        return format!("第 {page} 页：{}", reason(rest));
+        return trf!("第 {} 页：{}", page, reason(rest));
     }
     // The error code in front is for logs.
     let text = match text.split_once(": ") {
@@ -46,35 +47,35 @@ pub fn reason(text: &str) -> String {
         _ => text,
     };
     match text {
-        "Paused by user" => "已手动暂停。",
+        "Paused by user" => tr("已手动暂停。"),
         "A local file operation could not complete; files were preserved. Retry after resolving the disk or permission error" => {
-            "有文件操作没有完成，文件已保留。请先解决磁盘或权限问题再重试。"
+            tr("有文件操作没有完成，文件已保留。请先解决磁盘或权限问题再重试。")
         }
         "Session changed; continue explicitly after checking the account" => {
-            "账号已变更，请确认后继续。"
+            tr("账号已变更，请确认后继续。")
         }
-        "Application stopped; continue explicitly" => "应用上次已关闭，点「继续」恢复下载。",
-        "Download stopped; continue explicitly" => "下载已停止，点「继续」恢复。",
-        "Download did not finish; retry explicitly" => "下载没有完成，请重试。",
+        "Application stopped; continue explicitly" => tr("应用上次已关闭，点「继续」恢复下载。"),
+        "Download stopped; continue explicitly" => tr("下载已停止，点「继续」恢复。"),
+        "Download did not finish; retry explicitly" => tr("下载没有完成，请重试。"),
         "Download paused; check login, site restrictions or disk access" => {
-            "下载已暂停，请检查登录状态、站点限制或磁盘。"
+            tr("下载已暂停，请检查登录状态、站点限制或磁盘。")
         }
         "Page could not be downloaded or verified; retry explicitly" => {
-            "有页面无法下载或校验，请重试。"
+            tr("有页面无法下载或校验，请重试。")
         }
         "Local finalization failed; retry explicitly"
-        | "Local finalization was interrupted; retry to recover" => "入库没有完成，请重试。",
+        | "Local finalization was interrupted; retry to recover" => tr("入库没有完成，请重试。"),
         "Local finalization could not complete; files were preserved. Retry after resolving the disk error" => {
-            "入库没有完成，文件已保留。请先解决磁盘问题再重试。"
+            tr("入库没有完成，文件已保留。请先解决磁盘问题再重试。")
         }
         "Download state could not be read or saved. Downloads are stopped; fix library storage and restart the app" => {
-            "下载状态无法读写，下载已停止。请检查书库所在磁盘后重启应用。"
+            tr("下载状态无法读写，下载已停止。请检查书库所在磁盘后重启应用。")
         }
         "Library recovery was incomplete; affected files were preserved. Retry or cancel the affected task" => {
-            "部分任务没有恢复成功，文件已保留。请重试或取消对应任务。"
+            tr("部分任务没有恢复成功，文件已保留。请重试或取消对应任务。")
         }
         "Unindexed gallery directories were preserved; they were not imported or deleted" => {
-            "书库中有未登记的画廊目录，已原样保留，没有导入或删除。"
+            tr("书库中有未登记的画廊目录，已原样保留，没有导入或删除。")
         }
         other => other,
     }
@@ -140,7 +141,7 @@ impl DownloadsView {
         let button = |name: &'static str, label: &'static str| {
             Button::new(SharedString::from(format!("{name}-{}", task.id)))
                 .label(label)
-                .accessibility_label(format!("{label}：{}", task.title))
+                .accessibility_label(trf!("{}：{}", label, task.title))
         };
         let state = task.state.as_str();
         let id = task.id.clone();
@@ -176,17 +177,14 @@ impl DownloadsView {
                 h_flex()
                     .gap_2()
                     .child(
-                        muted(
-                            format!("{} / {} 页", task.verified_pages, task.page_count),
-                            cx,
-                        )
-                        .flex_1(),
+                        muted(trf!("{} / {} 页", task.verified_pages, task.page_count), cx)
+                            .flex_1(),
                     )
                     .when(
                         matches!(state, "queued" | "scanning" | "downloading"),
                         |this| {
                             let id = id.clone();
-                            this.child(button("pause", "暂停").on_click(cx.listener(
+                            this.child(button("pause", tr("暂停")).on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     let id = id.clone();
                                     this.act(move |service| service.pause(&id), cx);
@@ -197,9 +195,9 @@ impl DownloadsView {
                     .when(resumable, |this| {
                         let id = id.clone();
                         let label = match state {
-                            "paused" => "继续",
-                            "finalizing" => "重试入库",
-                            _ => "重试",
+                            "paused" => tr("继续"),
+                            "finalizing" => tr("重试入库"),
+                            _ => tr("重试"),
                         };
                         this.child(button("resume", label).primary().on_click(cx.listener(
                             move |this, _, _, cx| {
@@ -210,7 +208,7 @@ impl DownloadsView {
                     })
                     .when(state == "canceling", |this| {
                         let id = id.clone();
-                        this.child(button("clean", "重试清理").on_click(cx.listener(
+                        this.child(button("clean", tr("重试清理")).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 let id = id.clone();
                                 this.act(move |service| service.cancel(&id), cx);
@@ -224,15 +222,15 @@ impl DownloadsView {
                         ),
                         |this| {
                             let view = cx.entity();
-                            this.child(button("cancel", "取消下载").on_click(
+                            this.child(button("cancel", tr("取消下载")).on_click(
                                 move |_, window, cx| {
                                     let (view, id) = (view.clone(), id.clone());
                                     confirm(
                                         window,
                                         cx,
-                                        "取消下载",
-                                        "将删除这个任务已下载的页面，无法恢复。",
-                                        "取消并删除",
+                                        tr("取消下载"),
+                                        tr("将删除这个任务已下载的页面，无法恢复。"),
+                                        tr("取消并删除"),
                                         true,
                                         move |_, cx| {
                                             let id = id.clone();
@@ -266,7 +264,7 @@ impl Render for DownloadsView {
             .p_5()
             .gap_3()
             .overflow_y_scrollbar()
-            .child(heading("下载队列"))
+            .child(heading(tr("下载队列")))
             .children(
                 self.failure
                     .as_ref()
@@ -284,11 +282,11 @@ impl Render for DownloadsView {
                     .map(|text| warning_box(reason(text), cx)),
             )
             .when(self.tasks.is_none() && self.failure.is_none(), |this| {
-                this.child(busy("正在读取…"))
+                this.child(busy(tr("正在读取…")))
             })
             .when(empty, |this| {
                 this.child(muted(
-                    "没有下载任务。在画廊详情页点「下载到本地」即可加入；完成后会出现在本地书库。",
+                    tr("没有下载任务。在画廊详情页点「下载到本地」即可加入；完成后会出现在本地书库。"),
                     cx,
                 ))
             })

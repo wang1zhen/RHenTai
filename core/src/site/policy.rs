@@ -51,6 +51,8 @@ pub enum RequestPurpose {
     /// Image or thumbnail binary fetch (CDN / hath.network / ehgt.org / s.exhentai.org).
     /// Must NEVER include site authentication cookies.
     ImageAsset,
+    /// Release information and tag translations. Never carries cookies.
+    GitHub,
 }
 
 /// Validates whether a target URL is permitted for the given `RequestPurpose`.
@@ -99,6 +101,13 @@ pub fn validate_url_for_purpose(
             ) && url.path() == "/api.php"
         }
         RequestPurpose::ImageAsset => is_allowed_image_host(&host),
+        RequestPurpose::GitHub => matches!(
+            host.as_str(),
+            "github.com"
+                | "api.github.com"
+                | "release-assets.githubusercontent.com"
+                | "objects.githubusercontent.com"
+        ),
     };
 
     if !allowed {

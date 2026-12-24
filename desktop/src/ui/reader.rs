@@ -1,5 +1,6 @@
 use super::{AppState, failure_box, muted};
 use crate::failure::{Failure, Outcome};
+use crate::i18n::{tr, trf};
 use crate::pages::{Book, spread, turn};
 use crate::picture::{Decoded, MAX_SIDE, Picture, decode};
 use crate::settings::Fit;
@@ -52,6 +53,14 @@ pub struct ReaderView {
     jump: Entity<InputState>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// The column of pages in continuous mode.
+    list: ListState,
+    /// What the heights in `list` were measured for.
+    measured: Option<(Size<Pixels>, Fit)>,
+    /// The last page drawn in the column by the current frame.
+    drawn: u32,
+    /// Original sizes of pages seen, so the column keeps its shape after they are unloaded.
+    known: BTreeMap<u32, (u32, u32)>,
     progress_failed: bool,
     /// The position to remember, and a lock so that the newest one is always written last.
     progress: Arc<(AtomicU32, Mutex<()>)>,
@@ -103,6 +112,7 @@ impl ReaderView {
                 }
             }),
         ];
+        let list = ListState::new(book.total as usize, ListAlignment::Top, px(600.));
         let mut this = Self {
             app,
             book: Arc::new(book),
@@ -111,6 +121,10 @@ impl ReaderView {
             jump,
             focus,
             scroll: ScrollHandle::new(),
+            list,
+            measured: None,
+            drawn: 0,
+            known: BTreeMap::new(),
             progress_failed: false,
             progress: Arc::default(),
             _subscriptions: subscriptions,
@@ -139,21 +153,61 @@ impl ReaderView {
         .detach();
     }
 
-    fn spread(&self, cx: &App) -> (u32, Option<u32>) {
+    fn continuous(&self, cx: &App) -> bool {
+        self.app.read(cx).settings.continuous
+    }
+
+    /// Whether pages are shown in pairs, and whether the cover is not.
+    fn pairs(&self, cx: &App) -> (bool, bool) {
         let settings = &self.app.read(cx).settings;
-        spread(
-            self.page,
-            self.book.total,
-            settings.double_page,
+        (
+            settings.double_page && !settings.continuous,
             settings.cover_alone,
         )
     }
 
+    fn spread(&self, cx: &App) -> (u32, Option<u32>) {
+        let (double, alone) = self.pairs(cx);
+        spread(self.page, self.book.total, double, alone)
+    }
+
     fn go(&mut self, page: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = &self.app.read(cx).settings;
-        let (double, alone) = (settings.double_page, settings.cover_alone);
+        let (double, alone) = self.pairs(cx);
+        let (first, _) = spread(page, self.book.total, double, alone);
+        if self.continuous(cx) {
+            self.list.scroll_to(ListOffset {
+                item_ix: first as usize - 1,
+                offset_in_item: px(0.),
+            });
+        }
+        self.arrive(first, window, cx);
+    }
+
+    /// Follows the column after it was scrolled.
+    fn track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == 0 {
+            return;
+        }
         let total = self.book.total;
-        let (first, second) = spread(page, total, double, alone);
+        let end = self.list.viewport_bounds().bottom() + px(1.);
+        let last = self.list.bounds_for_item(total as usize - 1);
+        // A short last page never reaches the top.
+        let page = if last.is_some_and(|last| last.bottom() <= end) {
+            total
+        } else {
+            (self.list.logical_scroll_top().item_ix as u32 + 1).min(total)
+        };
+        if page != self.page {
+            self.arrive(page, window, cx);
+        }
+    }
+
+    /// Makes `first` the current page: loads what is near, unloads the rest, saves the position.
+    fn arrive(&mut self, first: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let (double, alone) = self.pairs(cx);
+        let continuous = self.continuous(cx);
+        let total = self.book.total;
+        let (_, second) = spread(first, total, double, alone);
         let moved = first != self.page;
         self.page = first;
         if moved {
@@ -167,7 +221,12 @@ impl ReaderView {
             wanted.push(a);
             wanted.extend(b);
         }
-        let keep = first.saturating_sub(2)..=first + 3;
+        let keep = if continuous {
+            wanted.extend((first + 2..=first + 3).filter(|page| *page <= total));
+            first.saturating_sub(3)..=(first + 5).max(self.drawn + 1)
+        } else {
+            first.saturating_sub(2)..=first + 3
+        };
         let (kept, dropped): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut self.pages)
             .into_iter()
             .partition(|(number, _)| keep.contains(number));
@@ -184,12 +243,13 @@ impl ReaderView {
         self.show_number(window, cx);
         if moved {
             let (site, gid) = (self.book.site, self.book.gid);
+            let finished = second.unwrap_or(first) >= total;
             let progress = self.progress.clone();
             progress.0.store(first, Ordering::SeqCst);
             let saved = self.app.read(cx).backend.library(move |service| {
                 let _guard = progress.1.lock();
                 let page = progress.0.load(Ordering::SeqCst);
-                service.store().save_progress(site, gid, page)
+                service.store().save_progress(site, gid, page, finished)
             });
             cx.spawn(async move |this, cx| {
                 let failed = saved.await.is_err();
@@ -222,7 +282,7 @@ impl ReaderView {
             let bytes = book.fetch(backend, number).await?;
             tokio::task::spawn_blocking(move || decode(&bytes))
                 .await
-                .map_err(|_| Failure::new("图片解码失败。"))?
+                .map_err(|_| Failure::new(tr("图片解码失败。")))?
         });
         let task = cx.spawn_in(window, async move |this, cx| {
             let result: Outcome<Decoded> = work.await;
@@ -240,7 +300,20 @@ impl ReaderView {
                     },
                     Err(failure) => Page::Failed(failure),
                 };
+                match &page {
+                    Page::Ready {
+                        content: Content::Still(image),
+                        ..
+                    } => _ = this.known.insert(number, image.dimensions()),
+                    Page::Ready {
+                        content: Content::Animated(picture),
+                        ..
+                    } => _ = this.known.insert(number, (picture.width, picture.height)),
+                    _ => {}
+                }
                 this.pages.insert(number, page);
+                let index = number as usize - 1;
+                this.list.remeasure_items(index..index + 1);
                 cx.notify();
             });
         });
@@ -248,14 +321,8 @@ impl ReaderView {
     }
 
     fn turn(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = &self.app.read(cx).settings;
-        let target = turn(
-            self.page,
-            forward,
-            self.book.total,
-            settings.double_page,
-            settings.cover_alone,
-        );
+        let (double, alone) = self.pairs(cx);
+        let target = turn(self.page, forward, self.book.total, double, alone);
         if let Some(target) = target.filter(|_| self.page > 0) {
             self.go(target, window, cx);
         }
@@ -309,6 +376,11 @@ impl ReaderView {
     }
 
     fn scroll_by(&mut self, by: f32, cx: &mut Context<Self>) -> bool {
+        if self.continuous(cx) {
+            self.list.scroll_by(px(by));
+            cx.notify();
+            return true;
+        }
         let offset = self.scroll.offset();
         let lowest = -self.scroll.max_offset().y.abs();
         let target = (offset.y - px(by)).clamp(lowest, px(0.));
@@ -322,8 +394,8 @@ impl ReaderView {
 
     /// Resamples loaded pages whose size on screen no longer matches what is prepared.
     fn resample(&mut self, area: Size<Pixels>, window: &Window, cx: &mut Context<Self>) {
-        let settings = &self.app.read(cx).settings;
-        let (double, alone, fit) = (settings.double_page, settings.cover_alone, settings.fit);
+        let (double, alone) = self.pairs(cx);
+        let fit = self.app.read(cx).settings.fit;
         let total = self.book.total;
         let ratio = window.scale_factor();
         for (&number, page) in &mut self.pages {
@@ -386,10 +458,15 @@ impl ReaderView {
         count: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let fit = self.app.read(cx).settings.fit;
+        let space = match self.known.get(&number) {
+            Some(known) if self.continuous(cx) => layout(*known, area, 1, fit).height,
+            _ => area.height,
+        };
         let blank = || {
             div()
                 .w(area.width / count as f32)
-                .h(area.height)
+                .h(space)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -407,8 +484,8 @@ impl ReaderView {
                             .child(
                                 Button::new(("retry", number as u64))
                                     .primary()
-                                    .label("重试")
-                                    .accessibility_label(format!("重试第 {number} 页"))
+                                    .label(tr("重试"))
+                                    .accessibility_label(trf!("重试第 {} 页", number))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
                                         // The button disappears; keys must keep working.
@@ -431,12 +508,12 @@ impl ReaderView {
             }) => (image.dimensions(), picture.clone()),
             _ => return blank().child(Spinner::new().large()).into_any_element(),
         };
-        let place = layout(dimensions, area, count, self.app.read(cx).settings.fit);
+        let place = layout(dimensions, area, count, fit);
         let scale = f32::from(place.height) / picture.height as f32;
         v_flex()
             .id(("page", number as u64))
             .role(Role::Image)
-            .aria_label(format!("第 {number} 页"))
+            .aria_label(trf!("第 {} 页", number))
             .flex_none()
             .w(place.width)
             .h(place.height)
@@ -468,9 +545,9 @@ impl ReaderView {
             })
         };
         let kind = if self.book.is_local() {
-            "本地"
+            tr("本地")
         } else {
-            "在线"
+            tr("在线")
         };
         h_flex()
             .h(px(TOOLBAR))
@@ -484,8 +561,8 @@ impl ReaderView {
                 Button::new("close-reader")
                     .ghost()
                     .icon(IconName::ArrowLeft)
-                    .label("返回")
-                    .accessibility_label("关闭阅读器")
+                    .label(tr("返回"))
+                    .accessibility_label(tr("关闭阅读器"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
             )
             .child(
@@ -496,41 +573,48 @@ impl ReaderView {
                     .child(format!("{kind} · {}", self.book.title)),
             )
             .when(self.progress_failed, |this| {
-                this.child(muted("阅读进度没有保存", cx))
+                this.child(muted(tr("阅读进度没有保存"), cx))
             })
             .child(
                 Button::new("previous")
                     .icon(IconName::ChevronLeft)
-                    .accessibility_label("上一页")
+                    .accessibility_label(tr("上一页"))
                     .on_click(cx.listener(|this, _, window, cx| this.turn(false, window, cx))),
             )
             .child(
                 div()
                     .w(px(64.))
-                    .child(Input::new(&self.jump).aria_label("跳转页码")),
+                    .child(Input::new(&self.jump).aria_label(tr("跳转页码"))),
             )
             .child(muted(format!("/ {}", self.book.total), cx))
             .child(
                 Button::new("next")
                     .icon(IconName::ChevronRight)
-                    .accessibility_label("下一页")
+                    .accessibility_label(tr("下一页"))
                     .on_click(cx.listener(|this, _, window, cx| this.turn(true, window, cx))),
             )
-            .child(toggle("双页", settings.double_page).on_click(change(|s| {
-                s.double_page = !s.double_page;
-            })))
-            .when(settings.double_page, |this| {
+            .child(
+                toggle(tr("连续滚动"), settings.continuous)
+                    .on_click(change(|s| s.continuous = !s.continuous)),
+            )
+            .when(!settings.continuous, |this| {
                 this.child(
-                    toggle("封面单独", settings.cover_alone)
+                    toggle(tr("双页"), settings.double_page)
+                        .on_click(change(|s| s.double_page = !s.double_page)),
+                )
+            })
+            .when(settings.double_page && !settings.continuous, |this| {
+                this.child(
+                    toggle(tr("封面单独"), settings.cover_alone)
                         .on_click(change(|s| s.cover_alone = !s.cover_alone)),
                 )
             })
             .child(
-                toggle("从右到左", settings.right_to_left)
+                toggle(tr("从右到左"), settings.right_to_left)
                     .on_click(change(|s| s.right_to_left = !s.right_to_left)),
             )
             .child(
-                toggle("适应宽度", settings.fit == Fit::Width).on_click(change(|s| {
+                toggle(tr("适应宽度"), settings.fit == Fit::Width).on_click(change(|s| {
                     s.fit = match s.fit {
                         Fit::Height => Fit::Width,
                         Fit::Width => Fit::Height,
@@ -564,8 +648,20 @@ impl Render for ReaderView {
             viewport.width,
             (viewport.height - px(TOOLBAR)).max(px(100.)),
         );
+        let continuous = self.continuous(cx);
+        if continuous {
+            self.track(window, cx);
+            let measure = Some((area, self.app.read(cx).settings.fit));
+            if self.measured != measure {
+                self.measured = measure;
+                self.list.remeasure();
+            }
+            self.drawn = 0;
+        }
         self.resample(area, window, cx);
-        let sheets: Vec<_> = if self.page == 0 {
+        let sheets: Vec<_> = if self.page > 0 && continuous {
+            Vec::new()
+        } else if self.page == 0 {
             vec![Spinner::new().large().into_any_element()]
         } else {
             let (first, second) = self.spread(cx);
@@ -580,6 +676,22 @@ impl Render for ReaderView {
                 .map(|number| self.sheet(number, area, count, cx))
                 .collect()
         };
+        let column = list(
+            self.list.clone(),
+            cx.processor(move |this: &mut Self, index: usize, window, cx| {
+                let number = index as u32 + 1;
+                this.drawn = this.drawn.max(number);
+                if !this.pages.contains_key(&number) {
+                    this.load(number, window, cx);
+                }
+                h_flex()
+                    .w_full()
+                    .justify_center()
+                    .child(this.sheet(number, area, 1, cx))
+                    .into_any_element()
+            }),
+        )
+        .size_full();
         v_flex()
             .size_full()
             .bg(cx.theme().background)
@@ -592,9 +704,6 @@ impl Render for ReaderView {
                     .id("stage")
                     .w_full()
                     .h(area.height)
-                    .track_scroll(&self.scroll)
-                    .overflow_y_scroll()
-                    .vertical_scrollbar(&self.scroll)
                     .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                         let across = event.position().x / window.viewport_size().width;
                         this.focus.focus(window, cx);
@@ -604,14 +713,23 @@ impl Render for ReaderView {
                             this.turn_toward(true, window, cx);
                         }
                     }))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_h(area.height)
-                            .items_center()
-                            .justify_center()
-                            .children(sheets),
-                    ),
+                    .map(|stage| {
+                        if continuous && self.page > 0 {
+                            return stage.child(column);
+                        }
+                        stage
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .vertical_scrollbar(&self.scroll)
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .min_h(area.height)
+                                    .items_center()
+                                    .justify_center()
+                                    .children(sheets),
+                            )
+                    }),
             )
     }
 }

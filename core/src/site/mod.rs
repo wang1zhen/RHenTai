@@ -4,10 +4,11 @@ pub mod parser;
 pub mod policy;
 
 pub use client::{
-    CommentListRequest, CommentPostRequest, FavoritesListRequest, FavoritesRemoveRequest,
-    FavoritesSetRequest, GalleryDetailRequest, GalleryListRequest, GalleryPageRequest,
-    InternalSessionCookiesUpdatedEvent, RatingSubmitRequest, SessionSetCookiesRequest, SiteClient,
-    SiteClientConfig, DEFAULT_MAX_API_BYTES, DEFAULT_MAX_HTML_BYTES, DEFAULT_MAX_REDIRECT_HOPS,
+    parse_proxy, CommentListRequest, CommentPostRequest, FavoritesListRequest,
+    FavoritesRemoveRequest, FavoritesSetRequest, GalleryDetailRequest, GalleryListRequest,
+    GalleryPageRequest, InternalSessionCookiesUpdatedEvent, ListSource, Proxy, RatingSubmitRequest,
+    Release, SessionSetCookiesRequest, SiteClient, SiteClientConfig, TopPeriod,
+    DEFAULT_MAX_API_BYTES, DEFAULT_MAX_HTML_BYTES, DEFAULT_MAX_REDIRECT_HOPS,
     DEFAULT_MIN_HTML_INTERVAL, DEFAULT_READ_MAX_RETRIES,
 };
 pub use error::{classify_upstream_html, SiteError};
@@ -19,8 +20,8 @@ pub use parser::{
     parse_star_style_rating, validate_comment_post_response_html,
     verify_favorite_popup_state_matches, FavoriteCategoryInfo, FavoritePopupState, FavoritesPage,
     GalleryComment, GalleryDetail, GalleryImagePage, GalleryListItem, GalleryListPage,
-    GalleryThumbnail, ParsedGalleryDetailWithContext, RatingSubmitResult, UserCommentSnapshot,
-    UserCommentSnapshotEntry,
+    GalleryThumbnail, GalleryVersion, ParsedGalleryDetailWithContext, RatingSubmitResult,
+    UserCommentSnapshot, UserCommentSnapshotEntry,
 };
 pub use policy::{
     is_allowed_auth_cookie_domain, is_allowed_image_host, is_auth_cookie_target_host,

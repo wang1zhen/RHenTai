@@ -1,12 +1,15 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod backend;
+mod english;
 mod failure;
 mod files;
+mod i18n;
 mod pages;
 mod picture;
 mod session;
 mod settings;
+mod translation;
 mod ui;
 
 use gpui_kit::*;
@@ -90,6 +93,14 @@ fn main() -> ExitCode {
         }
     };
 
+    let settings = backend.load_settings();
+    i18n::select(settings.language);
+    // Going on without the chosen proxy could reveal traffic the user wanted to hide.
+    if let Err(error) = backend.client().set_proxy(&settings.proxy) {
+        eprintln!("RHenTai could not start: {}", error.message);
+        return ExitCode::FAILURE;
+    }
+
     gpui_kit::application()
         .with_assets(ui::Icons)
         .run(move |cx| {
@@ -109,9 +120,11 @@ fn main() -> ExitCode {
 
             let images = cx.new(|_| ui::images::Images::new(backend.clone()));
             let app = cx.new(|_| ui::AppState {
-                settings: backend.load_settings(),
+                settings,
                 session: backend.session(),
                 favorite_names: Vec::new(),
+                translations: None,
+                newer: None,
                 images,
                 backend,
             });

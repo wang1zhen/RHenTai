@@ -1,12 +1,15 @@
 //! Everything the interface needs that is not drawing: site access, the local library, the account
 //! session and settings, on one Tokio runtime.
 use crate::failure::{Failure, Outcome};
+use crate::i18n::tr;
 use crate::session::{self, SessionStore};
+use crate::translation::Translations;
 use crate::{files, settings::Settings};
 use rhentai_core::library::LocalBook;
 use rhentai_core::library::download::{LibraryService, LibraryStatus, TaskView};
+use rhentai_core::library::shelf::{BookQuery, HistoryEntry};
 use rhentai_core::site::{
-    GalleryListRequest, SessionStatusSnapshot, SiteClient, SiteKind, StoredCookie,
+    GalleryListRequest, Proxy, Release, SessionStatusSnapshot, SiteClient, SiteKind, StoredCookie,
 };
 use serde::{Deserialize, Serialize};
 use std::future::Future;
@@ -20,7 +23,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::runtime::Runtime;
 use tokio::sync::{Notify, Semaphore};
 
-pub const LIBRARY_PAGE: u32 = 20;
+pub const LIBRARY_PAGE: u32 = rhentai_core::library::shelf::PAGE;
+const TRANSLATIONS_FILE: &str = "tag-translations.v1.json";
+const MAX_TRANSLATIONS: u64 = 32 * 1024 * 1024;
 const LOCATION_FILE: &str = "library-location.v1.json";
 const SETTINGS_FILE: &str = "settings.v1.json";
 const MAX_LOGIN_LINE: u64 = 64 * 1024;
@@ -51,6 +56,14 @@ pub struct Session {
     pub warning: Option<String>,
 }
 
+/// One page of the library with everything needed to filter it.
+pub struct Shelf {
+    pub books: Vec<LocalBook>,
+    pub tags: Vec<String>,
+    pub creators: Vec<String>,
+    pub status: LibraryStatus,
+}
+
 pub struct Backend {
     runtime: Runtime,
     directory: PathBuf,
@@ -69,7 +82,7 @@ pub struct Backend {
 }
 
 fn joined<T>(result: Result<T, tokio::task::JoinError>) -> Outcome<T> {
-    result.map_err(|_| Failure::new("内部错误，请重试；若持续出现请重启应用。"))
+    result.map_err(|_| Failure::new(tr("内部错误，请重试；若持续出现请重启应用。")))
 }
 
 impl Backend {
@@ -93,9 +106,9 @@ impl Backend {
             // Never fall back to another library silently: the user would think theirs is gone.
             Err(_) => (
                 default_root,
-                Err(Failure::new(
+                Err(Failure::new(tr(
                     "书库位置记录无法读取，未自动切换。请重新选择原来的书库目录。",
-                )),
+                ))),
             ),
         };
         Ok(Arc::new(Self {
@@ -281,7 +294,18 @@ impl Backend {
     }
 
     async fn sign_in_with(self: Arc<Self>, program: &Path) -> Outcome<Option<Session>> {
-        let mut child = tokio::process::Command::new(program)
+        let mut command = tokio::process::Command::new(program);
+        // The window has to reach the site the same way as the application.
+        if let Proxy::Custom(address) = self.load_settings().proxy
+            && let Ok(proxy) = rhentai_core::site::parse_proxy(&address)
+        {
+            command.env("RHENTAI_LOGIN_PROXY", proxy.as_str());
+        }
+        command.env(
+            "RHENTAI_LOGIN_TITLE",
+            tr("RHenTai 登录 — 请勾选 Remember me"),
+        );
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -307,8 +331,8 @@ impl Backend {
         struct Message {
             cookies: Vec<StoredCookie>,
         }
-        let message: Message =
-            serde_json::from_str(&line).map_err(|_| Failure::new("登录窗口返回了无效内容。"))?;
+        let message: Message = serde_json::from_str(&line)
+            .map_err(|_| Failure::new(tr("登录窗口返回了无效内容。")))?;
         let session = self.sign_in(session::accept(message.cookies)?).await?;
         Ok(Some(session))
     }
@@ -322,6 +346,7 @@ impl Backend {
         let page = self
             .client
             .fetch_gallery_list(GalleryListRequest {
+                source: Default::default(),
                 site,
                 query: None,
                 page: None,
@@ -354,9 +379,9 @@ impl Backend {
                 return Ok(());
             }
             if !current.can_switch()? {
-                return Err(Failure::new(
+                return Err(Failure::new(tr(
                     "请先等待下载、恢复或删除任务停止，再切换书库。",
-                ));
+                )));
             }
         }
         let next = open_library(&root, &self.client)?;
@@ -370,7 +395,7 @@ impl Backend {
         };
         if files::write_json(&location, &saved).is_err() {
             let _ = next.close().await;
-            return Err(Failure::new("书库位置无法保存，仍使用原来的书库。"));
+            return Err(Failure::new(tr("书库位置无法保存，仍使用原来的书库。")));
         }
         *self.library.write().unwrap() = Ok(next);
         *self.library_root.lock().unwrap() = root;
@@ -380,20 +405,69 @@ impl Backend {
         Ok(())
     }
 
-    pub fn books(
-        self: &Arc<Self>,
-        query: String,
-        tag: Option<String>,
-        offset: u32,
-    ) -> Job<(Vec<LocalBook>, Vec<String>, LibraryStatus)> {
+    pub fn books(self: &Arc<Self>, query: BookQuery) -> Job<Shelf> {
         self.library(move |service| {
             let store = service.store();
-            Ok((
-                store.books(&query, tag.as_deref(), offset)?,
-                store.tags()?,
-                service.status()?,
-            ))
+            Ok(Shelf {
+                books: store.find_books(&query)?,
+                tags: store.tags()?,
+                creators: store.creators()?,
+                status: service.status()?,
+            })
         })
+    }
+
+    pub fn history(self: &Arc<Self>, text: String, offset: u32) -> Job<Vec<HistoryEntry>> {
+        self.library(move |service| service.store().history(&text, offset))
+    }
+
+    /// A full or read-only target says nothing about the library, so downloads go on after an error.
+    pub async fn export(self: Arc<Self>, id: String, directory: PathBuf) -> Outcome<PathBuf> {
+        let service = self.service()?;
+        let work = move || service.store().export_cbz(&id, &directory);
+        Ok(joined(tokio::task::spawn_blocking(work).await)??)
+    }
+
+    // --- Tag translations and updates -----------------------------------------------------------
+
+    /// The downloaded translations, or `None` when there are none.
+    pub async fn load_translations(self: Arc<Self>) -> Outcome<Option<Translations>> {
+        let path = self.directory.join(TRANSLATIONS_FILE);
+        joined(
+            tokio::task::spawn_blocking(move || {
+                files::read_up_to(&path, MAX_TRANSLATIONS)
+                    .map_err(|_| Failure::new(tr("标签翻译文件无法读取，请重新下载。")))?
+                    .map(|bytes| Translations::parse(&bytes))
+                    .transpose()
+            })
+            .await,
+        )?
+    }
+
+    pub async fn download_translations(self: Arc<Self>) -> Outcome<Translations> {
+        let bytes = self.client.tag_translations().await?;
+        let path = self.directory.join(TRANSLATIONS_FILE);
+        joined(
+            tokio::task::spawn_blocking(move || {
+                let parsed = Translations::parse(&bytes)?;
+                files::write(&path, &bytes)
+                    .map_err(|_| Failure::new(tr("标签翻译无法写入磁盘，请检查配置目录。")))?;
+                Ok(parsed)
+            })
+            .await,
+        )?
+    }
+
+    pub fn remove_translations(&self) -> Outcome<()> {
+        files::remove(&self.directory.join(TRANSLATIONS_FILE))
+            .map_err(|_| Failure::new(tr("标签翻译文件未能删除，请检查配置目录权限。")))
+    }
+
+    /// The latest release if it is newer than this program.
+    pub async fn newer_release(self: Arc<Self>) -> Outcome<Option<Release>> {
+        let release = self.client.latest_release().await?;
+        Ok(release
+            .filter(|release| version(&release.tag_name) > version(env!("CARGO_PKG_VERSION"))))
     }
 
     pub fn downloads(self: &Arc<Self>) -> Job<(Vec<TaskView>, LibraryStatus)> {
@@ -411,7 +485,7 @@ impl Backend {
 
     pub fn save_settings(&self, settings: &Settings) -> Outcome<()> {
         files::write_json(&self.directory.join(SETTINGS_FILE), settings)
-            .map_err(|_| Failure::new("设置无法保存，请检查配置目录权限。"))
+            .map_err(|_| Failure::new(tr("设置无法保存，请检查配置目录权限。")))
     }
 
     /// Pauses unfinished downloads durably before the process ends.
@@ -429,19 +503,27 @@ impl Backend {
     }
 }
 
+fn version(text: &str) -> Option<[u32; 3]> {
+    let mut parts = text.trim_start_matches('v').split('.');
+    let mut next = || parts.next()?.parse().ok();
+    Some([next()?, next()?, next()?])
+}
+
 /// Must run inside the runtime, which hosts the download worker.
 fn open_library(root: &Path, client: &Arc<SiteClient>) -> Outcome<Arc<LibraryService>> {
     LibraryService::open(root, client.clone())
         .map(Arc::new)
         .map_err(|_| {
-            Failure::new(
+            Failure::new(tr(
                 "无法打开此书库：目录不可写、不是书库，或正被另一个 RHenTai 使用。文件未改动。",
-            )
+            ))
         })
 }
 
 fn no_login_window() -> Failure {
-    Failure::new("登录窗口无法启动（可能缺少系统 WebView 组件）。可改用下方的 Cookie 登录。")
+    Failure::new(tr(
+        "登录窗口无法启动（可能缺少系统 WebView 组件）。可改用下方的 Cookie 登录。",
+    ))
 }
 
 fn login_program() -> &'static str {
@@ -493,6 +575,13 @@ mod tests {
     }
 
     #[test]
+    fn versions_are_compared_by_number() {
+        assert!(version("v0.10.0") > version("0.9.9"));
+        assert!(version("v1.0.0") > version("0.10.0"));
+        assert_eq!(version("nightly"), None);
+    }
+
+    #[test]
     fn library_choice_survives_a_restart_and_bad_records_are_not_replaced_silently() {
         let directory = tempfile::tempdir().unwrap();
         let other = directory.path().join("other");
@@ -511,7 +600,7 @@ mod tests {
         std::fs::write(unrelated.join("notes.txt"), "mine").unwrap();
         assert!(choose(&backend, &unrelated).is_err());
         assert_eq!(backend.library_root(), other);
-        wait(backend.books(String::new(), None, 0)).unwrap();
+        wait(backend.books(BookQuery::default())).unwrap();
         backend.stop();
         drop(backend);
 
@@ -519,7 +608,7 @@ mod tests {
         std::fs::write(&record, "broken").unwrap();
         let backend = start(directory.path());
         assert!(backend.library_problem().is_some());
-        assert!(wait(backend.books(String::new(), None, 0)).is_err());
+        assert!(wait(backend.books(BookQuery::default())).is_err());
         choose(&backend, &other).unwrap();
         assert!(backend.library_problem().is_none());
         assert!(record.with_extension("json.bak").exists());
