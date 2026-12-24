@@ -268,8 +268,8 @@ impl LibraryStore {
     pub fn export_cbz(&self, id: &str, directory: &Path) -> Result<PathBuf> {
         validate_id(id)?;
         // A library containing files it does not know refuses to open.
-        let directory = &directory.canonicalize().map_err(|_| io_error())?;
-        if directory.starts_with(self.root()) {
+        let real = directory.canonicalize().map_err(|_| io_error())?;
+        if real.starts_with(self.root()) {
             return Err(invalid("Books cannot be exported into the library"));
         }
         let manifest = self.book(id)?;

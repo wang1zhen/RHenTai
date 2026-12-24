@@ -41,7 +41,7 @@ jobs:
         shell: bash # stops at the first failure, unlike PowerShell
         run: |
           cargo clippy --locked --workspace --all-targets -- -D warnings
-          cargo test --locked -p rhentai-core --all-features
+          cargo test --locked -p rhentai-core --all-features --no-fail-fast
           cargo test --locked -p rhentai -p rhentai-login
       - name: Package and start it once
         if: runner.os == 'Linux'
